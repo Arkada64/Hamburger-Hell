@@ -1,8 +1,8 @@
 # Hamburger Hell
 
-**Hamburger Hell** is a gameplay and AI mod for **Hamburger Hill 0.15.1**. It keeps the base game rules and art, and changes how firefights work: suppression, cover, flanking, grenades, smoke, squad allies, fixed defenders, large spawns, AI movement, and player shot deviation. It also has bigger generated campaign maps with selectable province counts, allied task forces with their own turns, and a co-op ally slot.
+**Hamburger Hell** is a gameplay and AI mod for **Hamburger Hill 0.15.1**. It keeps the base game rules and art, and changes how firefights work: suppression, cover, flanking, grenades, smoke, squad allies, fixed defenders, large spawns, AI movement, and player shot deviation. It also has bigger generated campaign maps with selectable province counts, allied companies with real faction rosters that can be played or auto-resolved, and a co-op company slot.
 
-This repository holds only the mod files and patch. It does not contain the game, game assets, extracted resources, or a rebuilt game executable. You need your own copy of Hamburger Hill 0.15.1.
+This repository holds only the mod source files and patch. It does not contain the game, game assets, extracted resources, or a rebuilt game executable. You need your own copy of Hamburger Hill 0.15.1. The repository is source-available under an all-rights-reserved license; see `LICENSE`.
 
 ## What the mod changes
 
@@ -42,13 +42,16 @@ Following squad allies behave better near the player in a fight:
 - A fighting ally farther than 18 m from the player breaks off and rejoins.
 - These rules apply only to living followers. They do not override HOLD orders, escort goals, scripted scenes, or the player being dead.
 
-### 4. Fixed window defenders leave under pressure
+### 4. Fixed window and building defenders move under pressure
 
-Enemies on fixed posts (windows, balconies, rooms, and roofed guard posts) now react:
+Enemies on fixed posts (windows, balconies, rooms, roofed guard posts, and planned building guards on attack maps) now react:
 
 - A landed hit or 0.50 suppression or more makes them leave the post and look for cover within 8 m.
-- If no cover is found, they keep the post and try again after 1 s.
-- They hold the new cover and do not return to the old window.
+- They also move after 6 s of fighting, when the enemy gets within 5 m, or when a non-`stays_put` post loses sight for 1.5 s.
+- If no cover is found, they try another clear spot near the old post inside the building, then keep the post and retry after 1 s if none is found.
+- They hold the new cover and can react again later.
+- Window search for indoor guards checks all directions around them.
+- Outdoor spawn zones no longer place men under roofs.
 - They dodge grenades instead of ignoring them.
 - Machine gunners, tripod gunners, and fixed-line gunners stay on their weapons.
 
@@ -93,10 +96,10 @@ Player guns now add direct spread on top of the weapon pattern, movement spread,
 
 ### 8. Generated campaign maps, map choice, and larger maps
 
-New campaigns can use the original map or a generated map. On the single-player New Campaign screen, MAP switches between ORIGINAL and GENERATED, and PROVINCES picks 12, 20, 28, or 36 when the map is generated. The same choices are in the co-op lobby and are set by the host.
+New campaigns can use the original map or a generated map. On the single-player New Campaign screen, SETTINGS opens a popout with DIFFICULTY, MAP, PROVINCES, and COMPANIES; the main screen only shows BACK, SETTINGS, and CONTINUE. MAP switches between ORIGINAL and GENERATED, PROVINCES picks 12, 20, 28, or 36 when the map is generated, and COMPANIES picks none, 1, 2, or 3 allied companies. The same map, province, and company choices are in the co-op lobby and are set by the host.
 
 - The same campaign seed and province count always make the same map. Generated ids are `seed-<number>` for 12 provinces and `seed-<number>-<count>` for larger maps.
-- Generated map size grows with the province count around the base 440x328 size. The campaign map sits in a scroll container, so larger maps scroll with the mouse wheel or scrollbar and keep click, hover, and gamepad targeting aligned.
+- Generated map size grows with the province count around the base 440x328 size. The campaign map sits in a scroll container, so larger maps scroll with the mouse wheel, scrollbar, or by holding the left mouse button and dragging in any direction. Dragging past the click threshold moves the map and does not select a province. Hover and gamepad targeting stay aligned with the scroll offset.
 - Sea is always at the bottom edge. One or both sides and the top may also be sea. Large inlets, headlands, bays, inland lakes, and narrow channels make the coast more varied than a single land blob.
 - Province borders are wavy Voronoi cells around spread-out centers. Neighbors come from shared mask borders; coast flags come from provinces that touch water.
 - The painting adds noise terrain, ridges and rock, forests, fields, shore sand, road lines, and river lines, not flat region colors.
@@ -122,26 +125,28 @@ Each player faction gets its own start, and the exact provinces vary by seed:
 - The host picks the campaign seed once and shares it in the room rules message.
 - Guests store the host seed. A guest that starts a campaign uses that seed instead of rolling a new random seed.
 - If no host seed is known, a guest refuses to start a random campaign.
-- The host also shares ORIGINAL/GENERATED map choice and the province count. Guests use the host's choices instead of their own.
+- The host also shares ORIGINAL/GENERATED map choice, the province count, and the 0-to-3 company count. Guests use the host's choices instead of their own.
 - Reconnect and host resync send the seed and map options again. Leaving a room clears them.
 
-### 11. Allied task forces on the campaign map
+### 11. Allied companies with real rosters
 
-Each campaign gets 1 to 4 allied task forces on the player's side, scaled by map size. They are separate from the three major factions and have their own names, strength, target, and result.
+Before campaign start, the host picks none, 1, 2, or 3 allied companies of the player's chosen faction. Each company is a real roster of 8 men (max 12), with its own kits, wounded men, casualties, recruits, and treasury.
 
-- Each ally gets a turn after the player ends the turn and before enemy factions react.
-- On its turn, an ally recruits a few men, picks an enemy province next to the player's ground, and attacks it. A win gives the province to the player; a loss weakens the ally.
-- The player can select an ally in the panel at the bottom of the map and press SUPPORT ALLY. One supported ally gets a 35% attack bonus that turn.
-- Ally targets show a sword mark on the map. Old saves without allies get them on load.
-- The ally panel sits mostly over the bottom sea so it does not cover province centers.
-- Set `ENABLED = false` in `ally_faction.gd` to turn allied task forces off.
+- Each company uses a faction regiment/company name (for example 1st Cavalry Co, Delta Guard Co, Trail Band Co).
+- Each company has its own money: it starts with `START_MONEY` (100) and gets `INCOME_PER_TURN` (30) each turn. It spends only its own money to train and rank up its own men and to recruit new men. It never uses the player's money.
+- Each company gets a turn after the player ends the turn and before enemy factions react.
+- On its turn, a company gets its income, spends its own money to promote a man when affordable and recruit 1 to 2 men, then uses the ordered target or picks an enemy province next to the player's ground and attacks it. A win gives the province to the player; a loss keeps it.
+- The company's owner chooses PLAY to fight the attack with the company roster or AUTO to resolve it with the roster's strength. There is no support attack bonus.
+- In a played fight, the company's fit men are the squad. Dead company men leave the roster; wounded company men stay on standby like army wounded.
+- The ally panel shows the company selector, target/HOLD, PLAY/AUTO button, roster counts, company treasury, and a roster tooltip. Company targets show a sword mark on the map.
+- Old saves without company rosters get them seeded on load, and old companies get the start treasury. Set `ENABLED = false` in `ally_faction.gd` to turn companies off.
 
-### 12. Co-op guest ally slot and full control
+### 12. Co-op company slot and owner control
 
-- In a co-op campaign, a guest can open the ally panel and press TAKE COMMAND on an unclaimed ally. The host accepts the claim and shares it in the room rules.
-- An ally can have only one guest owner. The owner cannot claim a second ally.
-- A guest-owned ally is fully commanded by that guest. CHANGE ORDER cycles through legal enemy provinces and HOLD. The ally only attacks the ordered target on its turn and has no automatic target. After an attack the order clears so the guest picks the next one.
-- The owner's order is sent to the host as an ally order message. The host checks that the sender owns that ally and that the target is a legal enemy province next to player ground (or a coastal province if the player holds no ground).
+- In a co-op campaign, a guest can claim one unclaimed company with TAKE COMMAND. The host accepts the claim and shares it in the room rules. With 2 or 3 companies, guests can each manage one; guests without a company play as their own men.
+- A company can have only one guest owner. Unclaimed companies are controlled by the host.
+- The owner chooses the company target or HOLD, and PLAY or AUTO. CHANGE ORDER cycles legal enemy provinces and HOLD. Played company battles use the company roster and the guest owner plays as a company man.
+- The owner's target and mode are sent to the host as an ally order message. The host checks that the sender owns that company and that the target is legal.
 - Leaving the room clears the guest's claim.
 
 ### 13. Wounded in action
@@ -157,22 +162,57 @@ Each campaign gets 1 to 4 allied task forces on the player's side, scaled by map
 - Standby counts down by one each completed campaign battle or side mission.
 - Set `ENABLED = false` in `wounded_in_action.gd` to turn this feature off.
 
+### 14. Field weapon pickup and ally ammo resupply
+
+- Look at a dead enemy's body and press USE (E) to pick up their gun. It replaces your primary; a medic keeps the pistol as secondary and gains a primary instead. The gun comes with a full magazine and a rolled 20 to 40 reserve rounds. A body's gun can be taken once.
+- Walk over a dead body whose gun you carry to get a rolled 10 to 20 reserve rounds for that gun. Each body gives this ammo once.
+- When your current gun's reserve is at half of its maximum or below and a living ally near you uses the same gun, that ally refills one full magazine for it. Each ally can do this once per mission.
+- Tunables are in `src/battle/player/field_loot.gd`.
+
+### 15. AI self-preservation, defense spawn, near-miss suppression, settings cleanup
+
+- Pressing enemies seek cover on contact 75% of the time, stop and fight farther away (18 m, 14 m on defense), move in shorter cover-to-cover hops, hold cover longer, and can flank in the open. In attack missions only 40% of calm, free enemies push toward the map middle; defense and deathmatch missions still send all.
+- Defense missions keep the map's normal first enemy group. Waves spawn at the normal distance from the defender to that spawn, but in any direction around the defender. Water, buildings, steep ground, map edges, and blocked spots are rejected. Map bounds use the terrain when present, or the city layout ground bounds on city maps (including the uneven harbor bounds). Men placed by `SpawnDeployment` are also kept inside city ground bounds. If the normal distance is not valid, the old spawn logic is used instead of placing men outside the map.
+- If a wave formation runs out of room, remaining men use a safe fallback ring up to 20 m around the spawn zone, with map bounds, water, collision, slope, and roof checks, and route-safe points first. If no local point works, they use a safe point near the defender zone. Reserve reinforcements and GPA commissar whistles use the same fallback, so waves are not short and clear victory is not blocked.
+- Near-miss bullets add suppression pressure, so rounds that pass near an enemy can make it seek cover or move sideways, not only hits. Fixed-post guards now leave their post at 0.38 suppression.
+- The New Campaign settings panel no longer shows the large CAMPAIGN SETTINGS heading, and the commander portraits and captions are hidden while the settings panel is open.
+- Tunables are in `src/battle/ai/ai_preserve.gd`, `src/battle/ai/defense_spawn.gd`, `src/battle/suppression.gd`, `src/battle/enemies/field_advance.gd`, and `src/battle/enemies/window_defense.gd`.
+
+### 16. Reserve-level extras, extra defense waves, counterattack, and no leave countdown
+
+- Province reserve level comes from `garrison`: under 6 is level 0, under 15 is level 1, under 30 is level 2, and 30 or more is level 3. Chances rise with level and are never 100%. Rolls use the campaign seed, turn, target, mission kind, and a feature tag, so reloading the same order keeps the result.
+- Extra enemies: generated campaign missions can get a small share of extra enemies at briefing, a little more with more players, capped low.
+- Field extras: rural generated missions can roll hidden field traps that injure the player side when stepped on, a small walking patrol, or an enemy camp with tents, a cook fire, and a few guards. Each is a separate chance and only appears on maps where it fits (not city, beach, tunnels, tank, river, mountain, or trek). Field traps are off for the Warlordz campaign.
+- Defense waves: the normal first group and second wave stay. Extra waves can arrive after them, with each extra wave lowering the chance of the next (up to 3). Extra waves use the same all-direction normal-distance placement.
+- Leave prompt and counterattack: the leave-battle countdown is removed; the prompt stays until you leave. On a cleared campaign mission a reserve check can hold back the prompt and send one or two counterattack waves. Routed enemies still run away; after the counterattack is beaten, the prompt appears.
+- Enemy artillery: when rolled, enemy fire support can call a normal enemy artillery mission after the enemy cooldown, with the usual warning and rounds.
+- Civilian morph: when rolled, one or two civilians that leave your view are replaced by an enemy at that spot. This is disabled when you play the Warlordz campaign.
+- Tunables are in `src/campaign/rules/reserve_mods.gd`, `src/battle/ai/battlefield_extras.gd`, `src/battle/ai/reserve_artillery.gd`, and `src/battle/ai/civilian_morph.gd`.
+
 ## Tuning
 
 Most tuning is in small files with named constants:
 
 | File | What it controls |
 | --- | --- |
-| `src/battle/suppression.gd` | Pressure amounts, decay, spread gain, direct spread cone, AI thresholds. |
+| `src/battle/suppression.gd` | Pressure amounts, near-miss pressure, decay, spread gain, direct spread cone, AI thresholds. |
+| `src/battle/ai/ai_preserve.gd` | Cover-first contact, hunting share and spread, push range, cover-hop distance, open flanking. |
+| `src/battle/ai/defense_spawn.gd` | Defense wave distance floor, step, angle steps, edge margin, and second-wave angle gap. |
+| `src/campaign/rules/reserve_mods.gd` | Province reserve thresholds and all extra chances, shares, caps, and defense wave falloff. |
+| `src/battle/ai/battlefield_extras.gd` | Trap damage and spacing, camp guards, patrol size and radius. |
+| `src/battle/ai/reserve_artillery.gd` | First enemy artillery delay, gap, retry, and salvo cap. |
+| `src/battle/ai/civilian_morph.gd` | Morph count, start delay, check interval, and minimum player distance. |
+| `src/battle/ai/spawn_deployment.gd` | Fallback ring step and ring count for safe placement when the normal formation is full or blocked. |
 | `src/battle/squad/ally_combat.gd` | Ally cover distance, cover retry, stance distances, leash. |
-| `src/battle/enemies/window_defense.gd` | Fixed-post leave threshold, cover radius, retry time. |
+| `src/battle/enemies/window_defense.gd` | Fixed-post leave threshold, cover radius, retry time, relocate timers. |
 | `src/battle/enemies/field_advance.gd` | Open-ground cover chance, cover hold time, leave chance, Deathmatch bounding. |
 | `src/battle/enemies/moving_fire.gd` | Moving spread, close-range distance, shot interval, hit return-fire timing, sprite show time. |
 | `src/battle/player/accuracy.gd` | Player base deviation, stance, movement, missing health, and rate-of-fire spread. |
 | `src/campaign/maps/layout_generator.gd` | Generated map shape, sea sides, inlets, lakes, channels, center spacing, border warp, painting style, and snapshot pinning. |
 | `src/campaign/maps/location_catalog.gd` | Extra Vietnam-inspired locations, region and faction home, and selectable province counts. |
 | `src/campaign/maps/faction_starts.gd` | Seeded starting ownership by player faction, fixed start provinces, faction homes, and start size ranges. |
-| `src/campaign/rules/ally_faction.gd` | Ally count, recruitment, attack margin, support bonus, guest target orders, and target picking. |
+| `src/campaign/rules/ally_faction.gd` | Company counts, start/max roster, start money and turn income, own-money training and recruitment, faction company names, target picking, and guest orders. |
+| `src/battle/player/field_loot.gd` | Gun pickup reach, corpse ammo rolls and reach, ally resupply reach, and half-reserve threshold. |
 | `src/campaign/rules/wounded_in_action.gd` | Wounded roll chance, eligible death causes, standby mission range, and standby countdown. |
 | `src/battle/props/spawn_zone.gd` | `SPAWN_COVER` (how many men get cover posts) and `ON_COVER` (how many hold posts). |
 
@@ -184,15 +224,27 @@ Main modified constants:
 | --- | --- | --- |
 | `suppression.gd` | `DECAY_PER_SECOND` | 0.16 |
 | `suppression.gd` | `SPREAD_GAIN` / `BLOOM_DEGREES` | 2.0 (max 3.0x) / 2.0 deg |
-| `suppression.gd` | `BULLET_REACH` / `BULLET_PRESSURE` | 3.0 m / 0.22 |
+| `suppression.gd` | `BULLET_REACH` / `BULLET_PRESSURE` | 4.0 m / 0.32 |
+| `suppression.gd` | `NEAR_MISS_PRESSURE` | 0.22 |
 | `suppression.gd` | `BLAST_PRESSURE` / `BLAST_REACH` / `HIT_PRESSURE` | 0.85 / 5.0 m / 0.5 |
 | `suppression.gd` | `TAKE_COVER` / `PINNED` / `SMOKE_LEVEL` / `FLANK_SHARE_BONUS` | 0.38 / 0.60 / 0.42 / 0.25 |
 | `ally_combat.gd` | `COVER_FROM_PLAYER` / `COVER_RETRY` / `LEASH` | 14.0 m / 3.5 s / 18.0 m |
 | `ally_combat.gd` | `KNEEL_RANGE` / `STAND_RANGE` | 10.0 m / 6.0 m |
-| `window_defense.gd` | `LEAVE_SUPPRESSION` / `COVER_RADIUS` / `COVER_RETRY` | 0.5 / 8.0 m / 1.0 s |
-| `field_advance.gd` | `OPEN_COVER_CHANCE` | 0.6 |
-| `field_advance.gd` | `ADVANCE_FROM_COVER_CHANCE` / `COVER_HOLD` | 0.3 / 2.0 to 4.0 s |
-| `field_advance.gd` | `COVER_AIM_EXTRA` / `DEATHMATCH_BOUND` / `BOUND_CHANCE` | 0.8 s / true / 0.7 |
+| `window_defense.gd` | `LEAVE_SUPPRESSION` / `COVER_RADIUS` / `COVER_RETRY` | 0.38 / 8.0 m / 1.0 s |
+| `window_defense.gd` | `RELOCATE_INTERVAL` / `LEAVE_UNSEEN` / `LEAVE_CLOSE` | 6.0 s / 1.5 s / 5.0 m |
+| `ai_preserve.gd` | `AIM_IN_OPEN_CHANCE` / `HUNT_SHARE` / `HUNT_SPREAD` | 0.25 / 0.4 / 26.0 m |
+| `ai_preserve.gd` | `PUSH_RANGE` / `DEFENSE_PUSH_RANGE` / `BOUND` / `OPEN_FLANK` | 18.0 m / 14.0 m / 7.0 m / true |
+| `defense_spawn.gd` | `MIN_DISTANCE` / `RING_STEP` | 16.0 m / 4.0 m |
+| `defense_spawn.gd` | `ANGLE_STEPS` / `AVOID_ANGLE` / `EDGE_MARGIN` | 24 / 55 deg / 12.0 m |
+| `reserve_mods.gd` | `LEVEL_UNDER` / `ENEMY_EXTRA_CHANCE` / `COUNTER_CHANCE` | 6, 15, 30 / 0 to 0.52 / 0 to 0.28 |
+| `reserve_mods.gd` | `ARTILLERY_CHANCE` / `TRAP_CHANCE` / `PATROL_CHANCE` / `CAMP_CHANCE` | 0 to 0.28 / 0 to 0.28 / 0 to 0.26 / 0 to 0.22 |
+| `reserve_mods.gd` | `CIVILIAN_MORPH_CHANCE` / `DEFENSE_EXTRA_WAVE_CHANCE` / `DEFENSE_EXTRA_WAVE_FALL` | 0 to 0.28 / 0 to 0.3 / 0.45 |
+| `reserve_artillery.gd` | `FIRST_DELAY` / `GAP` / `MAX_SALVOS` | 35 to 65 s / 50 to 85 s / 3 |
+| `battlefield_extras.gd` | `TRAP_DAMAGE` / `CAMP_GUARDS` / `PATROL_MEN` / `PATROL_RADIUS` | 20 to 34 / 2 / 2 / 6 to 11 m |
+| `spawn_deployment.gd` | `FALLBACK_STEP` / `FALLBACK_RINGS` | 2.5 m / 8 |
+| `field_advance.gd` | `OPEN_COVER_CHANCE` | 0.85 |
+| `field_advance.gd` | `ADVANCE_FROM_COVER_CHANCE` / `COVER_HOLD` | 0.35 / 2.5 to 4.5 s |
+| `field_advance.gd` | `COVER_AIM_EXTRA` / `DEATHMATCH_BOUND` / `BOUND_CHANCE` | 0.8 s / true / 0.65 |
 | `moving_fire.gd` | `SPREAD` / `CLOSE_SPREAD` / `CLOSE_RANGE` | 2.4x / 1.0x / 7.0 m |
 | `moving_fire.gd` | `INTERVAL` / `SHOW` | 0.9 to 1.6 s / 0.14 s |
 | `moving_fire.gd` | `HIT_DELAY` / `HIT_WINDOW` | 0.12 s / 0.6 s |
@@ -210,8 +262,8 @@ Main modified constants:
 | `layout_generator.gd` | `BAY_COUNT` / `BAY_DEPTH` / `BAY_WIDTH` | 1 to 3 / 8 to 26 px / 16 to 46 px |
 | `layout_generator.gd` | `LAKE_COUNT` / `LAKE_RADIUS` / `CHANNEL_CHANCE` | 0 to 3 / 14 to 42 px / 0.45 |
 | `location_catalog.gd` | `PROVINCE_COUNTS` / `MIN_PROVINCES` / `MAX_PROVINCES` | [12, 20, 28, 36] / 12 / 36 |
-| `ally_faction.gd` | `PER_PROVINCES` / `MIN_ALLIES` / `MAX_ALLIES` | 9.0 / 1 / 4 |
-| `ally_faction.gd` | `RECRUIT_PER_TURN` / `ATTACK_MARGIN` / `SUPPORT_BONUS` | 5 / 1.35 / 0.35 |
+| `ally_faction.gd` | `COUNTS` / `DEFAULT_COUNT` | [1, 3] / 1 |
+| `ally_faction.gd` | `START_MEN` / `MAX_MEN` / `RECRUIT_PER_TURN` / `RECRUIT_EXTRA_CHANCE` | 8 / 12 / 1 / 0.5 |
 | `wounded_in_action.gd` | `CHANCE` / `STANDBY_MIN` / `STANDBY_MAX` | 0.25 / 1 / 6 |
 | `layout_generator.gd` | `COAST_WAVE` / `COAST_NOISE` | 12 px / 8 px |
 | `layout_generator.gd` | `CENTER_WATER_MARGIN` / `CENTER_EDGE_MARGIN` / `CENTER_CANDIDATES` | 16 px / 18 px / 64 |
@@ -225,9 +277,16 @@ Main modified constants:
 - `mod/src/battle/suppression.gd`: new.
 - `mod/src/battle/squad/ally_combat.gd`: new.
 - `mod/src/battle/enemies/window_defense.gd`: new.
+- `mod/src/battle/ai/ai_preserve.gd`: new.
+- `mod/src/battle/ai/defense_spawn.gd`: new.
+- `mod/src/campaign/rules/reserve_mods.gd`: new.
+- `mod/src/battle/ai/battlefield_extras.gd`: new.
+- `mod/src/battle/ai/reserve_artillery.gd`: new.
+- `mod/src/battle/ai/civilian_morph.gd`: new.
 - `mod/src/battle/enemies/field_advance.gd`: new.
 - `mod/src/battle/enemies/moving_fire.gd`: new.
 - `mod/src/battle/player/accuracy.gd`: new.
+- `mod/src/battle/player/field_loot.gd`: new.
 - `mod/src/campaign/maps/layout_generator.gd`: new.
 - `mod/src/campaign/maps/location_catalog.gd`: new.
 - `mod/src/campaign/maps/faction_starts.gd`: new.
@@ -238,21 +297,28 @@ Main modified constants:
 
 The patch edits these base scripts:
 
+- `src/battle/ai/spawn_deployment.gd`
 - `src/battle/battle.gd`
+- `src/battle/escort/jungle_escort_battle.gd`
+- `src/battle/enemies/cover.gd`
 - `src/battle/enemies/soldier.gd`
 - `src/battle/hud/damage_overlay.gd`
 - `src/battle/player/player.gd`
 - `src/battle/player/weapon.gd`
 - `src/battle/props/spawn_zone.gd`
 - `src/battle/weapons/blast.gd`
+- `src/campaign/bridge/battle_brief.gd`
 - `src/campaign/bridge/battle_result.gd`
+- `src/campaign/bridge/briefing.gd`
 - `src/campaign/bridge/war_report.gd`
 - `src/campaign/maps/granovia.gd`
 - `src/campaign/missions/side_missions.gd`
 - `src/campaign/model/army.gd`
+- `src/campaign/model/battle_order.gd`
 - `src/campaign/model/campaign.gd`
 - `src/campaign/model/man.gd`
 - `src/campaign/model/province.gd`
+- `src/campaign/model/roster.gd`
 - `src/campaign/rules/aftermath.gd`
 - `src/campaign/rules/morale.gd`
 - `src/campaign/rules/squad_pick.gd`
@@ -265,6 +331,7 @@ The patch edits these base scripts:
 - `src/coop/coop_codec.gd`
 - `src/coop/coop_score.gd`
 - `src/coop/coop_session.gd`
+- `src/levels/tutorial/tutorial.gd`
 - `src/menu/coop_screen.gd`
 - `src/menu/score_screen.gd`
 
@@ -291,12 +358,16 @@ The patch is a unified diff with paths relative to the recovered project root. A
 
 - The mod was built and boot-tested with a local copy of the recovered project and Godot 4.7.2.
 - Script parse checks, editor import, export build, and headless boot passed at each pass.
-- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, generated maps and map choice, location catalog, faction starts, co-op seed and map options, saved layout snapshots, ally task forces, co-op ally full control, and wounded in action still need more live testing.
-- The latest passes have headless checks for map generation and validation at 12, 20, 28, and 36 provinces, original vs generated campaign start, larger MapView sizing, ally turns, campaign save/load with allies, co-op campaign packing, and wounded-in-action rolls, standby, morale, support, newspaper dead counts, and lost-battle deaths. The screens were not viewed live.
+- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, generated maps and map choice, location catalog, faction starts, co-op seed and map options, saved layout snapshots, allied companies, co-op company control, wounded in action, company treasuries, settings popout, map drag panning, field pickups, and interior post movement still need more live testing.
+- The latest passes have headless checks for map generation and validation at 12, 20, 28, and 36 provinces, original vs generated campaign start, larger MapView sizing, 0-to-3 company setup, real company rosters, company own-money turns leaving player money unchanged, auto-resolve and played orders, roster casualties, campaign save/load migration, co-op campaign packing, wounded-in-action rolls, standby, morale, support, newspaper dead counts, lost-battle deaths, the settings popout and company selector, map left-drag panning without province clicks, gun pickup, corpse ammo once, medic pickup, once-per-ally resupply, indoor guard movement in city and plantation maps, defense wave spawn distance, reserve-level extra rolls (stable on reload, and no Warlordz civilian morph or field traps), an assault mission with camp, patrol, traps, counterattack, artillery and civilian morph, a defense mission with extra waves and no leave countdown, and near-miss enemy movement. The screens and pickups were not viewed live.
 - No live automated battle test is included in this repository.
+
+## License
+
+The Mod is source-available and all rights reserved. You may not use its code in public projects, or fork, continue, or publish modified versions, without prior written permission from Arkada64. See `LICENSE` for the full terms.
 
 ## Notes
 
 - This is a fan mod and is not affiliated with the creators of Hamburger Hill.
 - Base game code, art, sounds, and other assets belong to their owners.
-- This repository intentionally shares only the mod patch and new scripts. Do not upload the game files or a rebuilt game executable.
+- This repository intentionally shares only the mod patch, new scripts, documentation, and license. Do not upload the game files or a rebuilt game executable.

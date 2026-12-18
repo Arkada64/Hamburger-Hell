@@ -100,3 +100,9 @@ static func tick_missions(campaign: Campaign) -> void :
 	for man in campaign.army:
 		if man != null and man.standby_missions > 0:
 			man.standby_missions -= 1
+	for ally in campaign.allies:
+		if ally == null:
+			continue
+		for man in ally.men:
+			if man != null and man.standby_missions > 0:
+				man.standby_missions -= 1

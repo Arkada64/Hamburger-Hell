@@ -1,6 +1,130 @@
+--- a/src/battle/ai/spawn_deployment.gd
++++ b/src/battle/ai/spawn_deployment.gd
+@@ -9,6 +9,8 @@
+ const MIN_SPACING: = 1.4
+ const GRID: = 2.5
+ const MAX_WIDTH: = 40.0
++const FALLBACK_STEP: = 2.5
++const FALLBACK_RINGS: = 8
+ 
+ 
+ const GUARD_SIGHT: = 60.0
+@@ -181,18 +183,34 @@
+ 
+ 
+ func reinforcement_point(preferred: Vector3, spacing: = SPACING) -> Vector3:
++	return fallback_point(preferred, spacing, 4, false)
++
++
++
++func fallback_point(preferred: Vector3, spacing: = MIN_SPACING, rings: = FALLBACK_RINGS, 
++		allow_unrouted: = true) -> Vector3:
++	var routed: = _ring_point(preferred, spacing, rings, true)
++	if routed.is_finite() or not allow_unrouted:
++		return routed
++	return _ring_point(preferred, spacing, rings, false)
++
++
++
++func _ring_point(preferred: Vector3, spacing: float, rings: int, routed: bool) -> Vector3:
+ 	var best: = Vector3.INF
+ 	var score: = INF
+-	for ring in 5:
++	for ring in rings + 1:
+ 		var samples: = 1 if ring == 0 else ring * 8
+ 		for spoke in samples:
+ 			var angle: = TAU * spoke / samples
+-			var point: = preferred + Vector3(cos(angle), 0.0, sin(angle)) * (ring * 2.5)
++			var point: = preferred + Vector3(cos(angle), 0.0, sin(angle)) * (float(ring) * FALLBACK_STEP)
+ 			var at: = _standable(point)
+ 			if not at.is_finite() or nearest(at) < spacing:
+ 				continue
++			if routed and not entry_reaches(at):
++				continue
+ 			var distance: = at.distance_squared_to(preferred)
+-			if distance < score and entry_reaches(at):
++			if distance < score:
+ 				score = distance
+ 				best = at
+ 		if best.is_finite():
+@@ -272,6 +290,37 @@
+ 	return absf(local.x) > edge.x or absf(local.z) > edge.y
+ 
+ 
++
++static func city_bounds(battle: Battle) -> Array:
++	var city: = battle.get_node_or_null(^"CityAssembler") as CityAssembler
++	if city == null or city.layout.is_empty():
++		return []
++	var raw: Variant = city.layout.get("match_scale", {}).get("ground_bounds", [])
++	return raw if raw is Array and raw.size() >= 4 else []
++
++
++
++static func inside_city(battle: Battle, at: Vector3, margin: float) -> bool:
++	var bounds: = city_bounds(battle)
++	if bounds.is_empty():
++		return true
++	var map: = battle.get_node_or_null(^"Map") as Node3D
++	var point: = map.to_local(at) if map != null else at
++	return point.x >= float(bounds[0]) + margin and point.x <= float(bounds[2]) - margin\
++		and point.z >= float(bounds[1]) + margin and point.z <= float(bounds[3]) - margin
++
++
++
++static func inside_play(battle: Battle, terrain: Terrain, at: Vector3, margin: float) -> bool:
++	if terrain != null:
++		var edge: = terrain.play_half() - Vector2.ONE * margin
++		var local: = terrain.to_local(at)
++		return absf(local.x) <= edge.x and absf(local.z) <= edge.y
++	if not city_bounds(battle).is_empty():
++		return inside_city(battle, at, margin)
++	return false
++
++
+ func _standable(at: Vector3) -> Vector3:
+ 	if _hill and _hill._front and not _hill._front.holds(at):
+ 		return Vector3.INF
+@@ -284,6 +333,8 @@
+ 	if _terrain:
+ 		if outside_bounds(_terrain, _terrain.to_local(at)):
+ 			return Vector3.INF
++	elif not inside_city(battle, at, BODY_RADIUS):
++		return Vector3.INF
+ 	var height: = battle.ground_at(at)
+ 	if not is_finite(height):
+ 		return Vector3.INF
+@@ -299,6 +350,9 @@
+ 	at.y = height
+ 	if Terrain.water_at(battle.get_tree(), at):
+ 		return Vector3.INF
++	var space: = battle.get_world_3d().direct_space_state
++	if Cover.under_roof(space, at) and not Cover.under_roof(space, zone.global_position):
++		return Vector3.INF
+ 
+ 
+ 	for offset: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.FORWARD, Vector3.BACK]:
+@@ -306,7 +360,6 @@
+ 		if not is_finite(beside) or absf(beside - height) > 0.4:
+ 			return Vector3.INF
+ 	_query.transform = Transform3D(Basis(), at + Vector3.UP * (BODY_HEIGHT / 2.0 + 0.08))
+-	var space: = battle.get_world_3d().direct_space_state
+ 	if not space.intersect_shape(_query, 1).is_empty():
+ 		return Vector3.INF
+ 
 --- a/src/battle/battle.gd
 +++ b/src/battle/battle.gd
-@@ -226,6 +226,7 @@
+@@ -58,9 +58,6 @@
+ const EXIT_PROMPT_ABOVE_BAR: = 10.0
+ 
+ 
+-const CLEAR_EXIT_SECONDS: = 15.0
+-
+-
+ const WATCHED_SPEED: = 2.0
+ const SHADER_WARMUP: = preload("res://src/battle/fx/battle_shader_warmup.gd")
+ 
+@@ -226,6 +223,7 @@
  var _squads: Dictionary[SpawnZone, SquadMorale] = {}
  
  var _squad_dead: Array[int] = []
@@ -8,7 +132,28 @@
  
  var _downed_players: Array[int] = []
  
-@@ -482,7 +483,7 @@
+@@ -251,6 +249,12 @@
+ var _second_wave: = 0
+ var _second_zone: SpawnZone
+ var _second_reserve: = 0
++var _extra_waves_left: = 0
++var _extra_wave_count: = 0
++var _next_extra_wave_at: = 0.0
++var _counterattack_started: = false
++var _counterattack_left: = 0
++var _counterattack_count: = 0
+ 
+ 
+ 
+@@ -282,7 +286,6 @@
+ 
+ var _heli_refused: = false
+ 
+-var _clear_exit_remaining: = -1.0
+ var _exit_prompt: GlyphText
+ 
+ var _cleared: = false
+@@ -482,7 +485,7 @@
  		elif player_kit:
  			player.loadout = player_kit
  		add_child(player)
@@ -17,7 +162,69 @@
  		player.global_position = start.global_position
  		player.rotation.y = start.global_rotation.y
  		if not _defense_start.is_empty():
-@@ -2415,7 +2416,7 @@
+@@ -543,6 +546,7 @@
+ 	if not is_inside_tree() or is_queued_for_deletion():
+ 		return
+ 	_place_defense_gun()
++	_install_reserve_extras(brief)
+ 	var gun_cover: = load(GUN_COVER) as GDScript
+ 	for node: Node in get_tree().get_nodes_in_group(Groups.FIXED_GUNS):
+ 		if node is TripodGun and is_ancestor_of(node):
+@@ -1168,7 +1172,6 @@
+ 
+ func _process(delta: float) -> void :
+ 	_clock += delta
+-	_tick_clear_exit(delta)
+ 	_tick_watching(delta)
+ 	if _outcome >= 0:
+ 		return
+@@ -1190,6 +1193,9 @@
+ 		return
+ 	if _second_wave > 0 and (_clock >= brief.second_wave_after or _wave_cleared(brief.sides[0].faction)):
+ 		_arrive_second_wave(brief)
++	if brief.mode == BattleBrief.Mode.DEFENSE and _extra_waves_left > 0 and _second_wave <= 0\
++	and _clock >= _next_extra_wave_at:
++		_arrive_extra_wave(brief)
+ 	if brief.late and not _late_arrived and _clock >= brief.late_after:
+ 		_arrive_late(brief)
+ 	_check_hold()
+@@ -1704,6 +1710,11 @@
+ 		_reserve[side.faction] = _reserve.get(side.faction, 0) + side.count - second - zone.soldiers
+ 	if brief.late:
+ 		_full[brief.late.faction] = _full.get(brief.late.faction, 0) + brief.late.count
++	if brief.mode == BattleBrief.Mode.DEFENSE and brief.extra_waves > 0 and not brief.sides.is_empty():
++		_extra_waves_left = brief.extra_waves
++		_extra_wave_count = brief.extra_wave_count
++		_full[brief.sides[0].faction] = _full.get(brief.sides[0].faction, 0)\
++			+ brief.extra_waves * brief.extra_wave_count
+ 	if not made.is_empty() and not snap_to_ground:
+ 		await get_tree().physics_frame
+ 		if not is_inside_tree() or is_queued_for_deletion():
+@@ -1715,8 +1726,13 @@
+ 
+ 
+ func _flank_at(player_zone: SpawnZone, enemy_zone: SpawnZone) -> Vector3:
+-
+-
++	var brief: = BattleBrief.current
++	if DefenseSpawn.ENABLED and brief != null and brief.mode == BattleBrief.Mode.DEFENSE\
++	and not (self is AuthoredBattle) and player_zone != null and enemy_zone != null:
++		var normal: = enemy_zone.global_position
++		var moved: = DefenseSpawn.wave_point(self, player_zone.global_position, normal, normal)
++		if moved.is_finite():
++			return moved
+ 	var city: = get_node_or_null(^"CityAssembler") as CityAssembler
+ 	if city and city.layout.get("spawns", {}).has("flank"):
+ 
+@@ -2143,7 +2159,6 @@
+ 	if soldier.is_enemy() and get_node_or_null(^"Terrain") is BeachGround:
+ 		soldier.hand_grenades_allowed = false
+ 		soldier.launchers_allowed = false
+-		soldier.ducks_under_fire = false
+ 
+ 
+ 
+@@ -2415,7 +2430,7 @@
  	add_child(player)
  	_spare_on_the_beach(player)
  	assert (Player.current == player, "the new man is the player the moment he's in")
@@ -26,7 +233,38 @@
  	player.take_place(place)
  	player.rotation.y = soldier.rotation.y
  	player.vitals.armor = soldier.vitals.armor
-@@ -2569,7 +2570,7 @@
+@@ -2505,14 +2520,19 @@
+ 
+ func _send_hunters() -> void :
+ 	var ground: = _hunting_ground()
++	var brief: = BattleBrief.current
++	var holding_share: = AiPreserve.ENABLED and brief != null and brief.mode != BattleBrief.Mode.DEFENSE\
++	and brief.mode != BattleBrief.Mode.DEATHMATCH
+ 	for node in get_tree().get_nodes_in_group(Groups.ENEMIES):
+ 		var soldier: = node as Soldier
+ 		if soldier.duty:
+ 			continue
+ 		if soldier.calm:
+-			if BattleBrief.current and BattleBrief.current.mode == BattleBrief.Mode.DEATHMATCH\
++			if brief and brief.mode == BattleBrief.Mode.DEATHMATCH\
+ 			and not soldier.stays_put and not soldier.target and soldier.squad == null:
+ 				soldier.holds_position = false
++			if holding_share and soldier.hunt_share_roll >= AiPreserve.HUNT_SHARE:
++				continue
+ 			_hunt(soldier, ground)
+ 
+ 
+@@ -2545,7 +2565,8 @@
+ 				goal = NavQuery.closest_point(map, goal)
+ 		soldier.advance(goal)
+ 		return
+-	var spread: = Vector2.from_angle(randf() * TAU) * randf_range(0.0, 15.0)
++	var spread_radius: = AiPreserve.HUNT_SPREAD if AiPreserve.ENABLED else 15.0
++	var spread: = Vector2.from_angle(randf() * TAU) * randf_range(0.0, spread_radius)
+ 	soldier.advance(ground + Vector3(spread.x, 0.0, spread.y))
+ 
+ 
+@@ -2569,7 +2590,7 @@
  
  func _watch(soldier: Soldier) -> void :
  	_beach_rules(soldier)
@@ -35,7 +273,7 @@
  	soldier.vitals.revived.connect(_on_soldier_revived.bind(soldier))
  	if is_set_up and Commissar.is_commissar(soldier.loadout):
  		_enlist_commissar(soldier)
-@@ -2585,13 +2586,23 @@
+@@ -2585,13 +2606,23 @@
  	if soldier.roster_index >= 0:
  		_squad_dead.erase(soldier.roster_index)
  		_shore_casualties.erase(soldier.roster_index)
@@ -60,7 +298,203 @@
  
  	for commissar: Commissar in _commissars:
  		if is_instance_valid(commissar) and not commissar.player_side and commissar.man == soldier:
-@@ -3591,6 +3602,7 @@
+@@ -2723,6 +2754,13 @@
+ 	if not at.is_finite():
+ 		at = deployment.reinforcement_point(zone.global_position)
+ 	if not at.is_finite():
++		at = deployment.fallback_point(zone.global_position, SpawnZone.DEPLOYMENT.MIN_SPACING, 
++			SpawnZone.DEPLOYMENT.FALLBACK_RINGS, false)
++	if not at.is_finite() and is_instance_valid(_player_zone) and _player_zone != zone:
++		var rescue: = SpawnZone.DEPLOYMENT.new(self, _player_zone, 1)
++		at = rescue.fallback_point(_player_zone.global_position, SpawnZone.DEPLOYMENT.MIN_SPACING, 
++			SpawnZone.DEPLOYMENT.FALLBACK_RINGS, true)
++	if not at.is_finite():
+ 
+ 
+ 		return
+@@ -2860,6 +2898,18 @@
+ 	var waiting: int = _reserve.get(_second_zone.faction, 0)
+ 	_arrive_at(_second_zone, count)
+ 	_second_reserve = _reserve[_second_zone.faction] - waiting
++	if _extra_waves_left > 0:
++		_next_extra_wave_at = _clock + maxf(15.0, brief.second_wave_after)
++
++
++func _arrive_extra_wave(brief: BattleBrief) -> void :
++	if _extra_waves_left <= 0 or brief == null or brief.sides.is_empty():
++		return
++	_extra_waves_left -= 1
++	_next_extra_wave_at = _clock + maxf(15.0, brief.second_wave_after)
++	var zone: = _flank_zone(brief.sides[0])
++	_arrive_at(zone, _extra_wave_count)
++	MessageLog.post(get_tree(), "More enemy troops are attacking", 0.0, MessageLog.Tone.WARNING)
+ 
+ 
+ 
+@@ -2889,6 +2939,97 @@
+ 		0.0, MessageLog.Tone.WARNING if zone.faction != Soldier.player_faction else MessageLog.Tone.INFO)
+ 
+ 
++func _try_counterattack(brief: BattleBrief) -> bool :
++	if brief == null or brief.counterattack_waves <= 0 or brief.sides.is_empty():
++		return false
++	if brief.mirror or _spectator != null or _outcome >= 0 or _finished:
++		return false
++	if not _counterattack_started:
++		_counterattack_started = true
++		_counterattack_left = brief.counterattack_waves
++		_counterattack_count = brief.counterattack_count
++	if _counterattack_left <= 0:
++		return false
++	_counterattack_left -= 1
++	_spawn_counterattack(brief.sides[0], _counterattack_count)
++	return true
++
++
++func _spawn_counterattack(side: BattleBrief.Side, count: int) -> void :
++	if count <= 0 or _player_zone == null:
++		return
++	var zone: = _flank_zone(side)
++	zone.soldiers = count
++	zone.process_mode = Node.PROCESS_MODE_INHERIT
++	zone.add_to_group(Groups.SPAWN_ZONE)
++	zone.add_to_group(Groups.GROUND_SNAP)
++	_full[side.faction] = _full.get(side.faction, 0) + count
++	if BattleStats.current:
++		BattleStats.current.enemies += count
++	drop_to_ground(zone)
++	var ground: = _hunting_ground()
++	var men: = zone.set_up(self, _player_zone.global_position, self is AuthoredBattle)
++	var missing: = maxi(0, count - men.size())
++	if missing > 0:
++		_reserve[side.faction] = _reserve.get(side.faction, 0) + missing
++		if side.faction == Soldier.Faction.GPA:
++			_owed[side.faction] = _owed.get(side.faction, 0) + missing
++	for soldier: Soldier in men:
++		_watch(soldier)
++		_keep_home(soldier)
++		_hunt(soldier, ground)
++	MessageLog.post(get_tree(), "Enemy counterattack", 0.0, MessageLog.Tone.WARNING)
++
++
++func add_reserve_enemy(faction: int, at: Vector3, hunt: = true) -> Soldier :
++	if BattleStats.current == null:
++		return null
++	var zone: SpawnZone = _zone_of.get(faction)
++	if zone == null:
++		return null
++	var soldier: = zone.spawn(self, Transform3D(zone.global_basis, at))
++	if soldier == null:
++		return null
++	_full[faction] = _full.get(faction, 0) + 1
++	BattleStats.current.enemies += 1
++	_watch(soldier)
++	_keep_home(soldier)
++	if hunt:
++		_hunt(soldier, _hunting_ground())
++	return soldier
++
++
++func morph_civilian(civilian: Civilian, faction: int) -> bool :
++	if civilian == null or not is_instance_valid(civilian) or civilian.dead or civilian.puppet:
++		return false
++	if Soldier.player_faction == Soldier.Faction.WARLORD:
++		return false
++	var at: = civilian.global_position
++	if add_reserve_enemy(faction, at, true) == null:
++		return false
++	civilian.remove_from_group(Groups.CIVILIANS)
++	civilian.queue_free()
++	return true
++
++
++func _install_reserve_extras(brief: BattleBrief) -> void :
++	if brief == null or brief.mirror or brief.spectator:
++		return
++	if brief.field_traps or brief.field_camp or brief.field_patrol:
++		var extras: = BattlefieldExtras.new()
++		extras.configure(self)
++		add_child(extras)
++	var faction: = brief.sides[0].faction if not brief.sides.is_empty() else Soldier.Faction.GPA
++	if brief.enemy_artillery and FireMission.allowed(faction, FireMission.Kind.ARTILLERY):
++		var artillery: = ReserveArtillery.new()
++		artillery.configure(self, faction, brief.reserve_level)
++		add_child(artillery)
++	if brief.civilian_morph and brief.player_faction != Soldier.Faction.WARLORD\
++	and Soldier.player_faction != Soldier.Faction.WARLORD:
++		var morph: = CivilianMorph.new()
++		morph.configure(self, faction, brief.civilian_morph_count)
++		add_child(morph)
++
+ 
+ 
+ func _deal_commissar(zone: SpawnZone) -> void :
+@@ -3046,6 +3187,13 @@
+ 	if not at.is_finite():
+ 		at = deployment.reinforcement_point(zone.global_position)
+ 	if not at.is_finite():
++		at = deployment.fallback_point(zone.global_position, SpawnZone.DEPLOYMENT.MIN_SPACING, 
++			SpawnZone.DEPLOYMENT.FALLBACK_RINGS, true)
++	if not at.is_finite() and is_instance_valid(_player_zone) and _player_zone != zone:
++		var rescue: = SpawnZone.DEPLOYMENT.new(self, _player_zone, 1)
++		at = rescue.fallback_point(_player_zone.global_position, SpawnZone.DEPLOYMENT.MIN_SPACING, 
++			SpawnZone.DEPLOYMENT.FALLBACK_RINGS, true)
++	if not at.is_finite():
+ 		return null
+ 	_reserve[faction] -= 1
+ 	_owed[faction] = maxi(0, _owed.get(faction, 0) - 1)
+@@ -3153,6 +3301,8 @@
+ 			if brief and brief.mode == BattleBrief.Mode.DEFENSE and brief.late and not _late_arrived:
+ 				_arrive_late(brief)
+ 				return
++			if _try_counterattack(brief):
++				return
+ 			announce_clear()
+ 			_victory()
+ 	elif _watched() and _waiting_allies_count() == 0 and not get_tree().get_nodes_in_group(Groups.ENEMIES).any(
+@@ -3434,7 +3584,6 @@
+ 	if _spectator:
+ 		return
+ 	_show_exit_prompt()
+-	_start_clear_exit()
+ 
+ 
+ 
+@@ -3470,33 +3619,10 @@
+ 
+ 
+ 
+-func _start_clear_exit() -> void :
+-	if _finished or _spectator or _outcome != BattleResult.Outcome.WON:
+-		return
+-	if _clear_exit_remaining < 0.0:
+-		_clear_exit_remaining = CLEAR_EXIT_SECONDS
+-		_update_exit_prompt()
+-
+-
+-
+-
+-func _tick_clear_exit(delta: float) -> void :
+-	if _finished or _clear_exit_remaining < 0.0:
+-		return
+-	_clear_exit_remaining = maxf(0.0, _clear_exit_remaining - delta)
+-	_update_exit_prompt()
+-	if _clear_exit_remaining == 0.0:
+-		finish(_outcome as BattleResult.Outcome)
+-
+-
+-
+-
+ func _update_exit_prompt(_pad: = false) -> void :
+ 	if _exit_prompt == null:
+ 		return
+ 	var text: = Language.text("PRESS %s TO LEAVE") % PadGlyphs.key(&"exit_battle", _exit_prompt)
+-	if _clear_exit_remaining >= 0.0 and is_finite(_clear_exit_remaining):
+-		text += " - %d" % ceili(_clear_exit_remaining)
+ 	if _exit_prompt.text != text:
+ 		_exit_prompt.text = text
+ 
+@@ -3591,6 +3717,7 @@
  	result.outcome = outcome
  	result.recipe = "" if _heli_refused else map_recipe
  	result.dead = _mission_dead(_settlement_actors(), outcome == BattleResult.Outcome.WON)
@@ -68,8 +502,28 @@
  	result.evacuated.assign(_evacuated)
  	var brief: = BattleBrief.current
  	result.kills = stats.kills_by_faction.get(brief.sides[0].faction, 0) if brief and not brief.sides.is_empty() else stats.kills
+--- a/src/battle/enemies/cover.gd
++++ b/src/battle/enemies/cover.gd
+@@ -113,7 +113,7 @@
+ 	claimed.append_array(guard_posts)
+ 	var battle: = Battle.scene(man.get_tree()) as Battle
+ 	var tactics: = battle.tactics if battle else null
+-	for spoke in range(-9, 10):
++	for spoke in 36:
+ 		_world_ray.to = waist + toward.rotated(Vector3.UP, deg_to_rad(spoke * 10.0)) * WINDOW_REACH
+ 		var wall: = space.intersect_ray(_world_ray)
+ 		if wall.is_empty():
 --- a/src/battle/enemies/soldier.gd
 +++ b/src/battle/enemies/soldier.gd
+@@ -296,7 +296,7 @@
+ 
+ const GUNSHOT_REACH: = 45.0
+ 
+-const NEAR_MISS: = 1.2
++const NEAR_MISS: = 2.0
+ 
+ 
+ 
 @@ -320,6 +320,12 @@
  const SUPPRESS_SECONDS: = 6.0
  
@@ -127,7 +581,17 @@
  var _fell_back: = false
  
  var _shaken: = false
-@@ -986,6 +1001,10 @@
+@@ -954,6 +969,9 @@
+ var _think_turn: = 0
+ static var _think_turns: = 0
+ 
++# Fixed roll used to pick which calm enemies join a hunt in attack missions.
++var hunt_share_roll: = randf()
++
+ 
+ var _walking: = false
+ var _held_back: = false
+@@ -986,6 +1004,11 @@
  
  var _place_cover_against: = Vector3.INF
  var _place_relook_at: = 0.0
@@ -135,10 +599,11 @@
 +var _left_post: = false
 +var _hold_new_cover: = false
 +var _post_retry_next: = 0.0
++var _post_move_left: = 0.0
  
  
  var _fleeing_grenade: = 0
-@@ -1089,8 +1108,9 @@
+@@ -1089,8 +1112,9 @@
  		return (maker as Soldier).faction
  	if maker is Player:
  		return player_faction
@@ -150,7 +615,7 @@
  	return _SKIP_ABORT
  
  
-@@ -1270,28 +1290,31 @@
+@@ -1270,28 +1294,31 @@
  
  
  static func bullet_passed(tree: SceneTree, from: Vector3, to: Vector3, shooter: Node3D) -> void :
@@ -195,7 +660,7 @@
  			soldier._near_miss(from, shooter)
  
  
-@@ -1347,6 +1370,7 @@
+@@ -1347,6 +1374,7 @@
  	_broken = false
  	_next_grenade = 0.0
  	_next_squad_smoke = 0.0
@@ -203,7 +668,7 @@
  	_next_enemy_grenade = 0.0
  	_next_flare.clear()
  	Illumination.new_battle()
-@@ -1533,7 +1557,9 @@
+@@ -1533,7 +1561,9 @@
  func _action() -> Vector2i:
  	if _state == State.DEAD:
  		return Vector2i(-1, SoldierLook.Action.THROW)
@@ -214,7 +679,7 @@
  
  
  		return Vector2i(_flinch - 1 if _stance == Stance.STAND else -1, SoldierLook.Action.FLINCH)
-@@ -1541,7 +1567,7 @@
+@@ -1541,7 +1571,7 @@
  		return Vector2i(0, SoldierLook.Action.THROW)
  	if _after_left > 0.0:
  		return Vector2i(_after_row, _after_action)
@@ -223,7 +688,29 @@
  		return Vector2i(-1, SoldierLook.Action.THROW)
  	var frame: = int(_anim_time * SPECIAL_FPS) % 2
  	if _medic and _medic.treating:
-@@ -1621,6 +1647,7 @@
+@@ -1610,6 +1640,21 @@
+ 
+ 
+ 
++func held_gun() -> WeaponData:
++	if _gun != null:
++		return _gun
++	if _kit != null and _kit.primary != null:
++		return _kit.primary
++	return _equipped_primary
++
++
++func loot_gun() -> WeaponData:
++	var gun: = held_gun()
++	if gun == null or gun.is_melee() or gun.is_binoculars() or gun.is_whistle():
++		return null
++	return gun
++
++
+ func _equip_kit() -> void :
+ 	vitals.armor = ManStats.armor(gear, badges)
+ 	if loadout and _inventory_kit != loadout:
+@@ -1621,6 +1666,7 @@
  	_kit = loadout if loadout else PRESETS[faction][gear]
  	if _kit != _items_kit:
  		_items_kit = _kit
@@ -231,7 +718,7 @@
  		flares = hand_flares(faction, _kit)
  		demolition_charges = _kit.demolition_charges()
  		radio = _kit.items().any( func(item: ItemData) -> bool: return item.kind == ItemData.Kind.RADIO)
-@@ -1789,6 +1816,8 @@
+@@ -1789,6 +1835,8 @@
  		FuelTank.burst(self, landed)
  		return
  	landed.play_blade(Battle.scene(get_tree()))
@@ -240,7 +727,7 @@
  	var players: = guest_plays()
  	var gib_chance: = landed.gib_chance
  	if not players and landed.kind == HitInfo.Kind.ROUND and landed.source is Soldier and not landed.by_guest()\
-@@ -1851,15 +1880,21 @@
+@@ -1851,15 +1899,21 @@
  	if source and alive(source) and hostile(source) and not _rushing():
  		_foe = source
  		_last_seen = source.global_position
@@ -262,7 +749,7 @@
  	elif can_retreat and vitals.health < FALL_BACK_HEALTH and not _fell_back and not stays_put and _seek_cover(true):
  		_fell_back = true
  	elif not stays_put and _try_squad_smoke():
-@@ -1872,7 +1907,7 @@
+@@ -1872,7 +1926,7 @@
  	elif _rushing():
  
  		pass
@@ -271,7 +758,7 @@
  		pass
  	elif _step == Step.FIRE or _step == Step.AIM:
  
-@@ -1943,8 +1978,12 @@
+@@ -1943,8 +1997,12 @@
  		return
  	if _state != State.DEAD:
  		Chatter.say(self, &"grenade_near")
@@ -285,18 +772,20 @@
  
  	surprised_until = 0.0
  	if _state != State.COMBAT and (thrower == null or hostile(thrower)):
-@@ -2273,6 +2312,53 @@
+@@ -2273,6 +2331,88 @@
  
  
  
 +func _on_fixed_post() -> bool:
 +	if squad != null or _nest_gunner or fixed_line != null or tripod != null:
 +		return false
-+	if duty != null and not (duty.guarding() and duty.generated_defense):
++	if duty != null and not duty.guarding():
 +		return false
 +	if not (holds_position or stays_put):
 +		return false
 +	if stays_put:
++		return true
++	if duty != null and duty.guarding():
 +		return true
 +	return Cover.under_roof(get_world_3d().direct_space_state, global_position)
 +
@@ -304,7 +793,7 @@
 +func _abandon_window_post() -> void :
 +	stays_put = false
 +	holds_position = false
-+	if duty and duty.guarding() and duty.generated_defense:
++	if duty and duty.guarding():
 +		duty = null
 +	_left_post = true
 +	_hold_new_cover = true
@@ -320,26 +809,59 @@
 +		return false
 +	_post_retry_next = now + WindowDefense.COVER_RETRY
 +	var was_stays: = stays_put
++	var was_holds: = holds_position
 +	var old_duty: = duty
 +	var post: = global_position
 +	stays_put = false
-+	if duty and duty.guarding() and duty.generated_defense:
++	holds_position = false
++	if duty and duty.guarding():
 +		duty = null
 +	var allowed: = func(at: Vector3) -> bool:
 +		return _flat_distance_between(at, post) <= WindowDefense.COVER_RADIUS and _permits_goal(at)
 +	var found: = _seek_cover(false, Vector3.INF, allowed) or _seek_cover(true, Vector3.INF, allowed)
 +	if not found:
++		var goal: = _spread_goal(post)
++		if goal.is_finite() and _flat_distance(goal) > 0.6\
++		and _flat_distance_between(goal, post) <= WindowDefense.COVER_RADIUS:
++			found = _seek_cover(false, goal, allowed)
++			if not found:
++				_run_for_cover(goal, Vector3.INF)
++				found = true
++	if not found:
 +		stays_put = was_stays
++		holds_position = was_holds
 +		duty = old_duty
 +		return false
 +	_abandon_window_post()
 +	return true
 +
 +
++func _relocate_fixed_post(delta: float) -> bool:
++	if not WindowDefense.ENABLED or _left_post or _state != State.COMBAT or not _on_fixed_post():
++		return false
++	if _step in [Step.COVER, Step.THROW, Step.FLARE, Step.CHARGE]:
++		return false
++	var due: = false
++	if not _sees_foe and not stays_put and _lost_for >= WindowDefense.LEAVE_UNSEEN:
++		due = true
++	elif _sees_foe and _flat_distance(_last_seen) <= WindowDefense.LEAVE_CLOSE:
++		due = true
++	_post_move_left -= delta
++	if _post_move_left <= 0.0:
++		_post_move_left = WindowDefense.RELOCATE_INTERVAL
++		due = true
++	if not due:
++		return false
++	if _leave_fixed_post():
++		_post_move_left = WindowDefense.RELOCATE_INTERVAL
++		return true
++	return false
++
++
  func _abandon_post() -> void :
  	stays_put = false
  	holds_position = false
-@@ -2480,6 +2566,17 @@
+@@ -2480,6 +2620,18 @@
  	_in_cover = false
  	_edge = Vector3.INF
  	surprised_until = 0.0
@@ -354,10 +876,11 @@
 +	_left_post = false
 +	_hold_new_cover = false
 +	_post_retry_next = 0.0
++	_post_move_left = 0.0
  	_foe = null
  	_sees_foe = false
  	_path_goal = Vector3.INF
-@@ -2573,6 +2670,7 @@
+@@ -2573,6 +2725,7 @@
  		fixed_line.cancel()
  	_state = State.COMBAT
  	_cover_due = false
@@ -365,7 +888,28 @@
  	_learn_contact(_last_seen)
  	_lost_for = 0.0
  	_suppress_left = SUPPRESS_SECONDS
-@@ -2742,6 +2840,15 @@
+@@ -2580,16 +2733,18 @@
+ 	if _pressing():
+ 		_patience = minf(_patience, 2.0)
+ 	if holds_position and not stays_put:
+-
+ 		_in_cover = true
+ 		_edge = Vector3.INF
+ 		_claims[self] = global_position
++	if _on_fixed_post():
++		_post_move_left = WindowDefense.RELOCATE_INTERVAL
++
+ 	if _in_cover:
+ 		_duck(reaction)
+ 	elif stays_put or _flat_distance(_last_seen) < POINT_BLANK:
+ 		_begin(Step.AIM, reaction + _aim_seconds(randf_range(0.8, 1.3)))
+ 		_maybe_kneel()
+-	elif _pressing() and not _squad_cover() and randf() < 0.75:
++	elif _pressing() and not _squad_cover() and randf() < (AiPreserve.AIM_IN_OPEN_CHANCE if AiPreserve.ENABLED else 0.75):
+ 
+ 
+ 		if not (Cover.under_roof(get_world_3d().direct_space_state, global_position) and _take_search() and _seek_window()):
+@@ -2742,20 +2897,70 @@
  
  
  
@@ -381,32 +925,62 @@
  func _near_miss(from: Vector3, shooter: Node3D) -> void :
  	if not on_field() or _state == State.DEAD or _state == State.FLEE or inert or surprised():
  		return
-@@ -2756,6 +2863,24 @@
+ 	Chatter.say(self, &"under_fire")
+ 	if squad:
+ 		squad.report_contact(from)
++	suppress(Suppression.NEAR_MISS_PRESSURE)
+ 	if _state != State.COMBAT:
+ 		_foe = shooter
+ 		_last_seen = from
+ 		_engage()
++	if suppression >= Suppression.TAKE_COVER:
++		_react_to_suppression()
+ 	elif _in_cover and ducks_under_fire and _stance != Stance.DUCK and randf() < _ai().duck_chance:
  		_duck(randf_range(0.8, 1.6))
  
  
 +func _react_to_suppression() -> void :
-+	if not ducks_under_fire or _state != State.COMBAT or suppression < Suppression.TAKE_COVER or _rushing():
++	if _state != State.COMBAT or suppression < Suppression.TAKE_COVER or _rushing() or _simple_reinforcement():
 +		return
 +	if _step in [Step.COVER, Step.FLANK, Step.CHASE, Step.CHARGE, Step.CLOSE, Step.THROW, Step.FLARE, Step.DUCK]:
 +		return
 +	if _in_cover:
-+		if suppression >= Suppression.PINNED and _stance != Stance.DUCK:
++		if ducks_under_fire and _stance != Stance.DUCK:
 +			_duck(randf_range(0.8, 1.4))
++			return
++		if AiPreserve.ENABLED and not stays_put and alive(_foe) and _cover_open_to(_foe) and _seek_cover(false):
++			return
++		if not ducks_under_fire and suppression >= Suppression.PINNED and not stays_put and _seek_cover(false):
++			return
 +		return
 +	if stays_put or _holding_place():
++		return
++	if _on_fixed_post() and _leave_fixed_post():
 +		return
 +	var now: = BattlePace.now()
 +	if now < _suppress_cover_next:
 +		return
 +	_suppress_cover_next = now + 1.0
-+	_seek_cover(false)
++	if _seek_cover(false):
++		return
++	if AiPreserve.ENABLED and _may_reposition():
++		var away: = global_position - _last_seen
++		away.y = 0.0
++		if away.length() < 0.5:
++			away = - global_basis.z
++		var side: = away.normalized().cross(Vector3.UP) * (1.0 if randf() < 0.5 else -1.0)
++		var near: = global_position + (side * 0.85 - away.normalized() * 0.35).normalized() * 4.0
++		var goal: = _spread_goal(near)
++		if _flat_distance(goal) >= 1.0 and absf(goal.y - global_position.y) < 1.5:
++			_reposition_spot = goal
++			_claims[self] = goal
++			_begin(Step.REPOSITION, REPOSITION_SECONDS)
 +
 +
  
  
  
-@@ -2800,6 +2925,8 @@
+@@ -2800,6 +3005,8 @@
  
  func _begin(step: Step, seconds: float) -> void :
  	_waiting_to_flank = false
@@ -415,7 +989,16 @@
  	if step not in [Step.COVER, Step.DUCK]:
  		_fleeing_grenade = 0
  	if step != Step.REPOSITION:
-@@ -3124,6 +3251,7 @@
+@@ -2989,6 +3196,8 @@
+ 
+ 
+ func _push_range() -> float:
++	if AiPreserve.ENABLED:
++		return AiPreserve.DEFENSE_PUSH_RANGE if _attacks_defense() else AiPreserve.PUSH_RANGE
+ 	return DEFENSE_PUSH_RANGE if _attacks_defense() else PUSH_RANGE
+ 
+ 
+@@ -3124,6 +3333,7 @@
  	if puppet:
  		_puppet_step(delta)
  		return
@@ -423,7 +1006,7 @@
  	if _footing.lost(self, delta):
  		_fall_out()
  		return
-@@ -3511,7 +3639,15 @@
+@@ -3511,7 +3721,15 @@
  
  
  func _smoke() -> GrenadeData:
@@ -440,7 +1023,7 @@
  		return null
  	for index in _kit.pouches.size():
  		var carried: = _kit.pouches[index].grenade
-@@ -3520,9 +3656,71 @@
+@@ -3520,9 +3738,71 @@
  	return null
  
  
@@ -513,7 +1096,7 @@
  
  
  
-@@ -3790,6 +3988,7 @@
+@@ -3790,6 +4070,7 @@
  	if alive(forced_target) or is_instance_valid(scene_partner):
  		return
  	_follow_speed = 0.0
@@ -521,7 +1104,7 @@
  	if _rush.left > 0.0:
  		_begin(Step.AIM, aim_time)
  	_rush.cancel()
-@@ -4065,6 +4264,9 @@
+@@ -4065,6 +4346,9 @@
  
  
  		return _flat_distance(squad.goal_for(self)) > ESCORT_LEASH
@@ -531,7 +1114,7 @@
  	if squad.mode == Squad.Mode.OFFENSIVE:
  		var out: = _flat_distance(squad.goal_for(self))
  		return out > SQUAD_OFFENSIVE_LIMIT or (out > SQUAD_OFFENSIVE_LEASH and not _in_fight())
-@@ -4256,6 +4458,9 @@
+@@ -4256,6 +4540,9 @@
  
  		return (at - squad._player.global_position).dot(squad._follow_facing) <= 0.0\
  		and _flat_distance_between(at, squad.goal_for(self)) <= SQUAD_COVER_REACH
@@ -541,7 +1124,7 @@
  	var place: = squad.goal_for(self)
  	var reach: = SQUAD_COVER_REACH
  	if squad.mode == Squad.Mode.OFFENSIVE and not _held():
-@@ -4265,6 +4470,44 @@
+@@ -4265,6 +4552,44 @@
  
  
  
@@ -586,7 +1169,7 @@
  func _stuck_on_cover(delta: float, toward: Vector3) -> bool:
  	if not holds_position:
  		return false
-@@ -4610,6 +4853,16 @@
+@@ -4610,6 +4935,18 @@
  	_reposition_left -= delta
  	_reseek_left -= delta
  	_opening_reseek_left -= delta
@@ -599,11 +1182,13 @@
 +		_field_flank_wait += delta
 +	else:
 +		_field_flank_wait = 0.0
++	if _relocate_fixed_post(delta):
++		return _run_to_cover(delta) if _step == Step.COVER else Vector3.ZERO
 +
  
  	if _cover_due and (_step != Step.AIM or _in_cover):
  		_cover_due = false
-@@ -4649,12 +4902,15 @@
+@@ -4649,12 +4986,15 @@
  			return Vector3.ZERO
  		Step.DUCK:
  			_turn_toward(_last_seen, delta)
@@ -621,7 +1206,7 @@
  
  			if _step_left <= 0.0 or is_on_wall() or not _keeps_footing(_strafe):
  				_begin(Step.AIM, _aim_seconds(randf_range(0.5, 0.9)))
-@@ -4865,7 +5121,9 @@
+@@ -4865,7 +5205,9 @@
  
  func _end_burst() -> void :
  	_release_slot()
@@ -632,7 +1217,7 @@
  		return
  	if _try_bottle():
  		return
-@@ -4877,12 +5135,19 @@
+@@ -4877,12 +5219,19 @@
  		return
  	if _pressing() and _in_cover and not magazine.empty and _flat_distance(_last_seen) > _push_range()\
  	and not _holding() and _rush.support_left <= 0.0 and not _firing_from_window():
@@ -657,7 +1242,7 @@
  	if _in_cover and (ducks_under_fire or magazine.empty):
  		_duck(randf_range(0.3, 0.7) if _pressing() else randf_range(0.6, 1.8))
  	elif _in_cover:
-@@ -4900,12 +5165,16 @@
+@@ -4900,12 +5249,16 @@
  
  
  func _between_bursts() -> void :
@@ -675,7 +1260,7 @@
  	if holds_position or stays_put or _holding() or _rush.support_left > 0.0 or _squad_support()\
  	or (squad and squad.mode != Squad.Mode.OFFENSIVE):
  		_begin(Step.AIM, _aim_seconds(randf_range(0.6, 1.1)))
-@@ -4914,13 +5183,21 @@
+@@ -4914,13 +5267,21 @@
  		return
  	var roll: = randf()
  	if _pressing():
@@ -699,7 +1284,7 @@
  			return
  		if roll < 0.9:
  			var forward: = ((_last_seen - global_position) * Vector3(1, 0, 1)).normalized()
-@@ -4975,6 +5252,8 @@
+@@ -4975,6 +5336,8 @@
  	_try_fire_mission(_last_seen)
  	if _try_flare(_last_seen):
  		return
@@ -708,7 +1293,7 @@
  	if squad and _try_grenade():
  		return
  	if stays_put:
-@@ -5234,11 +5513,12 @@
+@@ -5234,11 +5597,12 @@
  		_begin(Step.AIM, _aim_seconds(1.0))
  		return
  	var carried_grenade: = _throw_grenade if _throw_grenade else grenade()
@@ -722,7 +1307,7 @@
  
  	if not side_clear_of(get_tree(), faction, _throw_landing, carried_grenade.danger_radius()):
  		_begin(Step.AIM, _aim_seconds(1.0))
-@@ -5265,6 +5545,8 @@
+@@ -5265,6 +5629,8 @@
  					break
  		_threw = grenade() == null
  	else:
@@ -731,7 +1316,7 @@
  		_threw = true
  	if _in_cover:
  		_duck(randf_range(1.0, 2.0))
-@@ -5519,9 +5801,49 @@
+@@ -5519,19 +5885,61 @@
  
  
  
@@ -782,17 +1367,34 @@
  		return false
  	if squad and ( not squad.may_advance(self) or squad.covers(self)):
  		return false
-@@ -5562,6 +5884,9 @@
+ 	var to_foe: = (_last_seen - global_position) * Vector3(1, 0, 1)
+-	var gain: = minf(BOUND, to_foe.length() - _push_range())
++	var max_bound: = AiPreserve.BOUND if AiPreserve.ENABLED else BOUND
++	var gain: = minf(max_bound, to_foe.length() - _push_range())
+ 	if gain < 2.0:
+ 		return false
+ 	var limit: = to_foe.length() - 2.0
+-	var allowed: = func(at: Vector3) -> bool: return _flat_distance(at) <= BOUND\
+-	and _flat_distance_between(at, _last_seen) < limit and _permits_goal(at)
++	var allowed: = func(at: Vector3) -> bool: return _flat_distance(at) <= max_bound\
++and _flat_distance_between(at, _last_seen) < limit and _permits_goal(at)
++
+ 	var near: = global_position + to_foe.normalized() * gain
+ 	if _seek_cover(false, near, allowed):
+ 		return true
+@@ -5562,6 +5970,11 @@
  	var arrived: = COVER_ARRIVED if squad or _edge.is_finite() or _window_cover else 0.5
  	if _reached(_cover_spot, arrived):
  		_in_cover = true
 +		if _hold_new_cover:
 +			_hold_new_cover = false
++			_left_post = false
 +			holds_position = true
++			_post_move_left = WindowDefense.RELOCATE_INTERVAL
  		_get_down(_duck_for if _duck_for > 0.0 else randf_range(0.3, 0.8))
  		_duck_for = 0.0
  		return Vector3.ZERO
-@@ -5575,6 +5900,34 @@
+@@ -5575,6 +5988,36 @@
  	return _move_to(_cover_spot, combat_speed, delta)
  
  
@@ -811,7 +1413,9 @@
 +		return false
 +	if squad and (not squad.may_advance(self) or squad.covers(self)):
 +		return false
-+	if _field_flank_wait < FIELD_FLANK_DELAY or BattlePace.now() < _field_flank_next or not _foe_in_cover():
++	if _field_flank_wait < FIELD_FLANK_DELAY or BattlePace.now() < _field_flank_next:
++		return false
++	if not _foe_in_cover() and not (AiPreserve.ENABLED and AiPreserve.OPEN_FLANK):
 +		return false
 +	var now: = BattlePace.now()
 +	var share: = _ai().flankers
@@ -827,7 +1431,16 @@
  func _go_flank() -> bool:
  	var spot: = Cover.flank_spot(get_world_3d().direct_space_state, get_world_3d().navigation_map, 
  		global_position, _last_seen, _taken_spots(), faction, _permits_goal)
-@@ -5794,6 +6147,7 @@
+@@ -5589,7 +6032,7 @@
+ 
+ 
+ func _run_to_flank(delta: float) -> Vector3:
+-	if _sees_foe or _reached(_flank_spot, 1.0) or _stuck_for > STUCK:
++	if _reached(_flank_spot, 1.0) or _stuck_for > STUCK:
+ 		_stuck_for = 0.0
+ 		_lost_for = 0.0
+ 		_in_cover = Cover.protects(get_world_3d().direct_space_state, global_position, _last_seen)
+@@ -5794,6 +6237,7 @@
  
  
  func _move_to(target: Vector3, speed: float, delta: float) -> Vector3:
@@ -835,7 +1448,7 @@
  	_dismount()
  
  
-@@ -6193,7 +6547,7 @@
+@@ -6193,7 +6637,7 @@
  
  
  func _base_spread() -> float:
@@ -844,7 +1457,7 @@
  
  
  
-@@ -6315,7 +6669,7 @@
+@@ -6315,7 +6759,7 @@
  
  
  
@@ -853,7 +1466,7 @@
  	_flash_left = FLASH_TIME
  	if _blade() and (_gun.is_melee() or _step == Step.CHARGE):
  		_swing(_blade())
-@@ -6328,8 +6682,10 @@
+@@ -6328,8 +6772,10 @@
  	var tube: = _tube() if launching and not _launcher_only() else gun
  	var ai: = _ai()
  	var spread: = _base_spread() * ai.spread * _morale_scale() * lerpf(GRACE_SPREAD, 1.0, clampf(_tracked_for / ai.warm_up, 0.0, 1.0))
@@ -865,7 +1478,7 @@
  	var foe_velocity: = (_foe as CharacterBody3D).velocity if _sees_foe else Vector3.ZERO
  	if Vector2(foe_velocity.x, foe_velocity.z).length() > 3.5:
  		spread *= RUNNING_TARGET_SPREAD
-@@ -6789,13 +7145,13 @@
+@@ -6789,13 +7235,13 @@
  
  func pose() -> int:
  	var low: = _stance != Stance.STAND
@@ -882,7 +1495,7 @@
  	if Vector2(velocity.x, velocity.z).length() > 0.1:
  		return WALKS
  	if magazine.reloading:
-@@ -6820,6 +7176,7 @@
+@@ -6820,6 +7266,7 @@
  	_glide.draw()
  	_anim_time += delta
  	_pain_left -= delta
@@ -890,6 +1503,16 @@
  	_flash_left -= delta
  	_after_left -= delta
  	_radio_left -= delta
+--- a/src/battle/escort/jungle_escort_battle.gd
++++ b/src/battle/escort/jungle_escort_battle.gd
+@@ -357,7 +357,6 @@
+ 			_update_hud()
+ 		return
+ 	if _outcome >= 0:
+-		_tick_clear_exit(delta)
+ 		return
+ 	super._process(delta)
+ 	if _finished or _outcome >= 0:
 --- a/src/battle/hud/damage_overlay.gd
 +++ b/src/battle/hud/damage_overlay.gd
 @@ -46,7 +46,7 @@
@@ -914,7 +1537,15 @@
  
 --- a/src/battle/player/player.gd
 +++ b/src/battle/player/player.gd
-@@ -177,6 +177,9 @@
+@@ -102,6 +102,7 @@
+ var _footing: = Footing.new()
+ var bayonet_charge: = PlayerBayonetCharge.new()
+ var _bridge_interaction: BridgeInteraction
++var _field_loot: FieldLoot
+ 
+ 
+ var _treat_bar: WorkBar
+@@ -177,6 +178,9 @@
  var aim_amount: = 0.0
  
  
@@ -924,7 +1555,7 @@
  var zoom_fov: = 0.0
  
  var _shake: = 0.0
-@@ -218,6 +221,7 @@
+@@ -218,12 +222,17 @@
  
  
  func _ready() -> void :
@@ -932,7 +1563,17 @@
  	_medic = MedicCare.new(self)
  	demolition_charges = loadout.demolition_charges()
  	_bridge_interaction = BridgeInteraction.new()
-@@ -274,11 +278,23 @@
+ 	_bridge_interaction.name = "BridgeInteraction"
+ 	_bridge_interaction.player = self
+ 	$HUD.add_child(_bridge_interaction)
++	_field_loot = FieldLoot.new()
++	_field_loot.name = "FieldLoot"
++	_field_loot.player = self
++	add_child(_field_loot)
+ 	_treat_bar = WorkBar.new()
+ 	_treat_bar.name = "TreatBar"
+ 	$HUD.add_child(_treat_bar)
+@@ -274,11 +283,23 @@
  	if hit.kind == HitInfo.Kind.ROUND:
  		BulletSounds.player_hit(get_tree(), hit.position)
  	hit.play_blade(Battle.scene(get_tree()))
@@ -956,7 +1597,7 @@
  func _take(hit: HitInfo, headshot: bool) -> void :
  	var amount: = maxi(hit.amount, 0)
  	if amount > 0 and _bridge_interaction != null:
-@@ -329,6 +345,7 @@
+@@ -329,6 +350,7 @@
  
  
  func _on_revived() -> void :
@@ -964,7 +1605,22 @@
  	velocity = Vector3.ZERO
  	camera.rotation.z = 0.0
  	mounted = false
-@@ -837,6 +854,7 @@
+@@ -415,8 +437,12 @@
+ 	var mission_target: = false
+ 	if is_instance_valid(mission_interaction):
+ 		mission_target = mission_interaction.update_interaction(self, held, _hands_free(), available)
+-	_update_medicine(delta, held and available and not mission_target, available and not mission_target)
+-	_show_tripod_prompt(available and not mission_target and not _treat_bar.visible)
++	var loot_target: = false
++	if is_instance_valid(_field_loot):
++		loot_target = _field_loot.update_interaction(pressed, _hands_free(), available and not mission_target)
++	var open: = available and not mission_target and not loot_target
++	_update_medicine(delta, held and open, open)
++	_show_tripod_prompt(open and not _treat_bar.visible)
+ 
+ 
+ 
+@@ -837,6 +863,7 @@
  	_step_from = global_position
  	_step_eye_from = _head.global_position
  	heading = Vector3.ZERO
@@ -974,7 +1630,69 @@
  	_step_pad_holds(delta)
 --- a/src/battle/player/weapon.gd
 +++ b/src/battle/player/weapon.gd
-@@ -1079,7 +1079,7 @@
+@@ -338,6 +338,61 @@
+ 
+ 
+ 
++func pick_up(gun: WeaponData, reserve: int) -> void :
++	if gun == null or player == null:
++		return
++	_finish_switch()
++	_switch_left = 0.0
++	_next = null
++	_host = null
++	_attachment_pending = null
++	var kit: = LoadoutCatalog.copy(player.loadout)
++	player.loadout = kit
++	var medic: = kit.role != null and kit.role.tag == "MED"
++	var dropped: = kit.primary
++	if medic:
++		if kit.primary == null or kit.primary == gun:
++			kit.primary = gun
++		else:
++			if kit.secondary == null:
++				kit.secondary = kit.primary
++			if gun == kit.secondary and kit.primary != gun:
++				kit.secondary = dropped if dropped != gun else null
++			kit.primary = gun
++	else:
++		kit.primary = gun
++		if kit.secondary == gun:
++			kit.secondary = null
++	var next_carried: Array[WeaponData] = []
++	for item: WeaponData in kit.guns():
++		if item != null and not next_carried.has(item):
++			next_carried.append(item)
++	if next_carried.is_empty():
++		next_carried.append(gun)
++	carried = next_carried
++	if dropped != null and dropped != gun and not carried.has(dropped):
++		_magazines.erase(dropped)
++	if _magazines.has(gun):
++		var existing: Magazine = _magazines[gun]
++		existing.cancel_reload()
++		existing.reserve = mini(existing.reserve + maxi(reserve, 0), max_reserve(gun))
++		existing.changed.emit(existing.loaded, existing.reserve)
++	else:
++		var fresh: = Magazine.new(gun.rounds_for(player.loadout.gear), maxi(reserve, 0),
++			gun.reload_seconds, unlimited)
++		fresh.changed.connect(_on_ammo_changed.bind(gun).unbind(2))
++		fresh.reloaded.connect(_on_reloaded.bind(gun))
++		_magazines[gun] = fresh
++	_take_up(gun)
++
++
++func max_reserve(gun: WeaponData) -> int:
++	if gun == null:
++		return 0
++	var share: = player.loadout.ammo_share() if gun == player.loadout.primary else 0.0
++	return gun.starting_reserve + roundi(gun.starting_reserve * share)
++
++
+ func switch_to(gun: WeaponData) -> void :
+ 	if gun == data or is_switching():
+ 		return
+@@ -1079,7 +1134,7 @@
  
  
  	var steady: = _steadiness()
@@ -983,7 +1701,7 @@
  	_climb += (_pattern_at(_spray + 1.0) - _pattern_at(_spray)) * steady * data.view_kick
  	_spray += 1.0
  	_since_shot = 0.0
-@@ -1593,7 +1593,11 @@
+@@ -1593,7 +1648,11 @@
  
  
  func _bloom_degrees() -> float:
@@ -996,7 +1714,7 @@
  
  
  
-@@ -1608,8 +1612,7 @@
+@@ -1608,8 +1667,7 @@
  	var stance: = STANCE_STEADINESS[player.stance]
  	if (data.bipod and (player.stance == Player.Stance.PRONE or player.mounted)) or (_manned != null and data == _manned):
  		stance = BIPOD_STEADINESS
@@ -1050,7 +1768,7 @@
  	for i in count:
  		var soldier: Soldier
  		if i < gunner_spots.size():
-@@ -259,7 +265,9 @@
+@@ -259,12 +265,21 @@
  		elif not posts.is_empty():
  			var post: Transform3D = posts.pop_front()
  			soldier = spawn(battle, post)
@@ -1061,6 +1779,18 @@
  			if not _defense_posts.is_empty():
  				SoldierDuty.assign_defense(soldier, post)
  		else:
+ 			var at: = deployment.next_position(require_route)
+ 			if not at.is_finite():
++				at = deployment.fallback_point(global_position, DEPLOYMENT.MIN_SPACING, 
++					DEPLOYMENT.FALLBACK_RINGS, true)
++			if not at.is_finite() and is_instance_valid(battle._player_zone):
++				var rescue: = DEPLOYMENT.new(battle, battle._player_zone, 1)
++				at = rescue.fallback_point(battle._player_zone.global_position, 
++					DEPLOYMENT.MIN_SPACING, DEPLOYMENT.FALLBACK_RINGS, true)
++			if not at.is_finite():
+ 				push_warning("Spawn zone has no clear deployment space for %d remaining soldiers" % (count - i))
+ 				break
+ 			soldier = spawn(battle, Transform3D(global_basis, at))
 --- a/src/battle/weapons/blast.gd
 +++ b/src/battle/weapons/blast.gd
 @@ -21,6 +21,7 @@
@@ -1071,6 +1801,28 @@
  
  
  		for node in tree.get_nodes_in_group(HitInfo.GROUP):
+--- a/src/campaign/bridge/battle_brief.gd
++++ b/src/campaign/bridge/battle_brief.gd
+@@ -151,6 +151,19 @@
+ 
+ var second_wave_after: = 0.0
+ var second_wave_share: = 0.0
++var extra_waves: = 0
++var extra_wave_count: = 0
++
++# Reserve-level extras. These are rolled once in Briefing.from_order.
++var reserve_level: = 0
++var counterattack_waves: = 0
++var counterattack_count: = 0
++var enemy_artillery: = false
++var field_traps: = false
++var field_patrol: = false
++var field_camp: = false
++var civilian_morph: = false
++var civilian_morph_count: = 0
+ 
+ var enemy_ready: = true
+ 
 --- a/src/campaign/bridge/battle_result.gd
 +++ b/src/campaign/bridge/battle_result.gd
 @@ -10,6 +10,8 @@
@@ -1082,6 +1834,28 @@
  
  
  var evacuated: Array[int] = []
+--- a/src/campaign/bridge/briefing.gd
++++ b/src/campaign/bridge/briefing.gd
+@@ -147,6 +147,7 @@
+ 	brief.difficulty = campaign.difficulty
+ 	brief.veteran = veteran(campaign)
+ 	_grow_for_room(campaign, order, brief)
++	ReserveMods.apply(campaign, order, brief)
+ 	return brief
+ 
+ 
+@@ -707,6 +708,11 @@
+ 	if CoopSession.playing():
+ 		for i in men.size():
+ 			brief.players.append(CoopSession.player_at(men, i))
++		if brief.order != null and brief.order.ally_id >= 0:
++			var owner: = CoopSession.ally_owner(brief.order.ally_id)
++			if owner > CoopLink.HOST and men.size() > 1:
++				brief.players[0] = CoopLink.HOST
++				brief.players[1] = owner
+ 	for man: Man in men:
+ 		brief.kits.append(LoadoutCatalog.copy(man.loadout))
+ 		brief.names.append(man.name)
 --- a/src/campaign/bridge/war_report.gd
 +++ b/src/campaign/bridge/war_report.gd
 @@ -11,6 +11,7 @@
@@ -1102,6 +1876,17 @@
  	if result.stats != null and result.stats.press != null:
  		report.press_support = result.stats.press.support_change
  		report.guest_money = result.stats.press.fee
+@@ -73,4 +77,9 @@
+ 
+ 
+ static func _serves(campaign: Campaign, man: Man) -> bool:
+-	return man in campaign.army
++	if man in campaign.army:
++		return true
++	for ally in campaign.allies:
++		if ally != null and man in ally.men:
++			return true
++	return false
 --- a/src/campaign/maps/granovia.gd
 +++ b/src/campaign/maps/granovia.gd
 @@ -5,11 +5,6 @@
@@ -1227,19 +2012,42 @@
  		or not LoadoutCatalog.role_allowed(campaign.player, LoadoutCatalog.role_index(man.loadout)):
  			return false
  	return true
+--- a/src/campaign/model/battle_order.gd
++++ b/src/campaign/model/battle_order.gd
+@@ -22,6 +22,9 @@
+ 
+ @export var opening: = false
+ 
++
++@export var ally_id: = -1
++
+ @export var men: Array[Man] = []
+ 
+ @export var from: = Province.NO_OWNER
 --- a/src/campaign/model/campaign.gd
 +++ b/src/campaign/model/campaign.gd
-@@ -77,6 +77,9 @@
+@@ -77,6 +77,11 @@
  
  @export var squad_initialized: = false
  
 +@export var allies: Array[CampaignAlly] = []
-+@export var supported_ally: = -1
++@export var ally_count: = 1
++@export var pending_ally_battles: Array[BattleOrder] = []
++@export var ally_turn_active: = false
 +
  @export var attacked_turn: = -1
  @export var difficulty: = Settings.Difficulty.NORMAL
  @export var weather: = Outdoors.Weather.CLEAR
-@@ -236,14 +239,19 @@
+@@ -229,21 +234,28 @@
+ 
+ 
+ 
+-static func begin(world: WorldMap, player_faction: Soldier.Faction, level: Settings.Difficulty, rng_seed: int) -> Campaign:
++static func begin(world: WorldMap, player_faction: Soldier.Faction, level: Settings.Difficulty, rng_seed: int,
++		ally_count: = -1) -> Campaign:
+ 	var campaign: = Campaign.new()
+ 	campaign.record = CampaignRecord.new()
+ 	campaign.map = world
  	campaign.player = player_faction
  	campaign.difficulty = level
  	campaign.rng_seed = rng_seed
@@ -1251,6 +2059,7 @@
 -	if player_faction == Soldier.Faction.GPA:
 -		world.provinces[CampaignOpening.TANK_TARGET].owner = Soldier.Faction.US
 -		world.provinces[CampaignOpening.RIVER_TARGET].owner = Soldier.Faction.WARLORD
++	campaign.ally_count = AllyFaction.normalize_count(AllyFaction.DEFAULT_COUNT if ally_count < 0 else ally_count)
 +	if CampaignLayoutGenerator.is_generated(world.layout_id):
 +		var pinned: = CampaignLayoutGenerator.pin(world.layout_id)
 +		if pinned != &"":
@@ -1267,15 +2076,15 @@
  
  
  	for province in world.provinces:
-@@ -265,6 +273,7 @@
+@@ -265,6 +277,7 @@
  		var role: int = Roster.TEAM[i] if i < Roster.TEAM.size() else 0
  		Roster.recruit(campaign, rng, role if role in allowed else 0)
  	Army.keep_squad(campaign, campaign.army)
-+	AllyFaction.setup(campaign)
++	AllyFaction.setup(campaign, campaign.ally_count)
  	campaign.journal.append(WAR_BEGINS)
  	return campaign
  
-@@ -363,6 +372,11 @@
+@@ -363,6 +376,11 @@
  	for man in campaign.army:
  		if man == null or man.loadout == null:
  			return null
@@ -1287,7 +2096,7 @@
  	var layout: = Granovia.build(campaign.map.layout_id)
  	if layout == null or campaign.map.provinces.size() != layout.provinces.size():
  		return null
-@@ -375,6 +389,10 @@
+@@ -375,6 +393,10 @@
  		province.center = layout.provinces[id].center
  		province.neighbors.assign(layout.provinces[id].neighbors)
  		province.coast = layout.provinces[id].coast
@@ -1298,15 +2107,48 @@
  	campaign._retire_equipment()
  	Roster.repair_faces(campaign)
  	if not campaign.squad_initialized:
-@@ -390,6 +408,8 @@
+@@ -390,6 +412,7 @@
  		campaign.editions = valid_editions
  	if campaign.editions.is_empty() or campaign.editions[-1].turn != campaign.turn:
  		NewspaperEditor.publish(campaign)
-+	if campaign.allies.is_empty():
-+		AllyFaction.setup(campaign)
++	AllyFaction.ensure(campaign)
  	campaign._save_path = path
  	campaign._on_file = true
  	campaign._fold_introductions(path)
+@@ -411,18 +434,27 @@
+ 
+ func _retire_equipment() -> void :
+ 	for man in army:
+-		if man == null or man.loadout == null:
++		_retire_man(man)
++	for ally in allies:
++		if ally == null:
+ 			continue
+-		var kit: = man.loadout
+-		if kit.secondary and kit.secondary.is_melee():
+-			kit.secondary = null
+-		kit.extras.assign(kit.extras.slice(0, kit.open_slots()))
+-		LoadoutCatalog.limit_picks(kit, player)
++		for man in ally.men:
++			_retire_man(man)
+ 	for id: String in stock.keys():
+ 		if Supply.item_of(id) == null:
+ 			stock.erase(id)
+ 
+ 
++func _retire_man(man: Man) -> void :
++	if man == null or man.loadout == null:
++		return
++	var kit: = man.loadout
++	if kit.secondary and kit.secondary.is_melee():
++		kit.secondary = null
++	kit.extras.assign(kit.extras.slice(0, kit.open_slots()))
++	LoadoutCatalog.limit_picks(kit, player)
++
++
+ 
+ 
+ static func introductions_path(path: String) -> String:
 --- a/src/campaign/model/man.gd
 +++ b/src/campaign/model/man.gd
 @@ -17,6 +17,11 @@
@@ -1333,6 +2175,49 @@
  
  @export var fortified: = false
  
+--- a/src/campaign/model/roster.gd
++++ b/src/campaign/model/roster.gd
+@@ -31,19 +31,24 @@
+ 
+ 
+ static func recruit(campaign: Campaign, rng: RandomNumberGenerator, role: = 0) -> Man:
++	return enlist(campaign, rng, campaign.army, campaign.army, role)
++
++
++static func enlist(campaign: Campaign, rng: RandomNumberGenerator, into: Array[Man],
++		taken: Array[Man], role: = 0) -> Man:
+ 	var man: = Man.new()
+-	var names: = _unused(campaign.player, campaign.army)
++	var names: = _unused(campaign.player, taken)
+ 	if names.is_empty():
+ 		names.assign(NAMES[campaign.player])
+ 	man.name = names[rng.randi() % names.size()]
+ 	man.loadout = issue(campaign.player, Loadout.Gear.LIGHT, role)
+ 	var faces: = _faces(campaign.player)
+ 	var free: Array[int] = faces.duplicate()
+-	for other in campaign.army:
++	for other in taken:
+ 		free.erase(other.face_id)
+ 	var pool: = free if not free.is_empty() else faces
+ 	man.face_id = pool[rng.randi() % pool.size()]
+-	campaign.army.append(man)
++	into.append(man)
+ 	return man
+ 
+ 
+@@ -52,6 +57,12 @@
+ static func repair_faces(campaign: Campaign) -> void :
+ 	for man in campaign.army:
+ 		man.face_id = FaceCatalog.canonical_identity(campaign.player, man.face_id)
++	for ally in campaign.allies:
++		if ally == null:
++			continue
++		for man in ally.men:
++			if man != null:
++				man.face_id = FaceCatalog.canonical_identity(campaign.player, man.face_id)
+ 
+ 
+ 
 --- a/src/campaign/rules/aftermath.gd
 +++ b/src/campaign/rules/aftermath.gd
 @@ -35,7 +35,8 @@
@@ -1345,6 +2230,15 @@
  	var evacuated: Array[Man] = []
  	var fallen: Array[Man] = []
  	for index in men.size():
+@@ -44,7 +45,7 @@
+ 		elif index in result.evacuated:
+ 			evacuated.append(men[index])
+ 	Morale.after_battle(men, result, won)
+-	if order.kind == BattleOrder.Kind.ASSAULT:
++	if order.kind == BattleOrder.Kind.ASSAULT and order.ally_id < 0:
+ 		Army.spend_attack(campaign)
+ 	if order.enemy_faction == Soldier.Faction.US:
+ 		Support.on_field_deaths(campaign, result.kills)
 @@ -64,7 +65,7 @@
  		if order.insertion == BattleOrder.Insertion.PARATROOP:
  
@@ -1354,7 +2248,7 @@
  					fallen.append(man)
  			line = WIPED_OUT if evacuated.is_empty() else FAILED
  		else:
-@@ -80,7 +81,7 @@
+@@ -80,17 +81,34 @@
  		line = LOST
  
  	for man in men:
@@ -1363,6 +2257,34 @@
  			man.battles += 1
  			promote(campaign, man)
  
+ 	Badges.award(order, fallen, evacuated, campaign.player)
+ 	campaign.war_record().record_battle(campaign, order, result, fallen)
++	var company: CampaignAlly = campaign.allies[order.ally_id]\
++		if order.ally_id >= 0 and order.ally_id < campaign.allies.size() else null
+ 	for man in fallen:
+ 
+ 		if won:
+ 			Supply.add_kit(campaign, man.loadout)
+-		campaign.army.erase(man)
++		if company != null:
++			company.men.erase(man)
++		else:
++			campaign.army.erase(man)
++	if company != null:
++		company.strength = company.men.size()
++		company.target = -1
++		company.hold = false
++		if line == TOOK:
++			company.last_result = "TOOK %s" % place
++		elif line == HELD:
++			company.last_result = "HELD %s" % place
++		elif line == LOST:
++			company.last_result = "LOST %s" % place
++		else:
++			company.last_result = "FAILED AT %s" % place
+ 	var civilian_deaths: = result.stats.us_civilians if result.stats != null else 0
+ 	if campaign.player == Soldier.Faction.US:
+ 		var press_extra: = Press.settle(campaign, order, result, Knobs.SUPPORT_PER_WIN)
 --- a/src/campaign/rules/morale.gd
 +++ b/src/campaign/rules/morale.gd
 @@ -21,6 +21,8 @@
@@ -1387,11 +2309,39 @@
  	round.append_array(LoadoutCatalog.UNIQUE_ROLES.keys())
 --- a/src/campaign/rules/turn_runner.gd
 +++ b/src/campaign/rules/turn_runner.gd
-@@ -52,6 +52,7 @@
+@@ -48,10 +48,35 @@
+ 
+ 
+ static func end_turn(campaign: Campaign, rng: RandomNumberGenerator) -> Array[BattleOrder]:
++	var pending: = begin_end_turn(campaign, rng)
++	while not campaign.pending_ally_battles.is_empty():
++		var order: = campaign.pending_ally_battles.pop_front() as BattleOrder
++		AllyFaction.auto_resolve_order(campaign, order, rng)
++	if campaign.ally_turn_active:
++		return continue_end_turn(campaign, rng)
++	return pending
++
++
++static func begin_end_turn(campaign: Campaign, rng: RandomNumberGenerator) -> Array[BattleOrder]:
+ 	campaign.pushes.clear()
  	if campaign.opening_pending:
  		return []
  	SideMissions.expire(campaign)
-+	AllyFaction.take_turn(campaign, rng)
++	campaign.pending_ally_battles = AllyFaction.take_turn(campaign, rng)
++	campaign.ally_turn_active = not campaign.pending_ally_battles.is_empty()
++	if campaign.ally_turn_active:
++		return []
++	return _enemy_phase(campaign, rng)
++
++
++static func continue_end_turn(campaign: Campaign, rng: RandomNumberGenerator) -> Array[BattleOrder]:
++	if not campaign.pending_ally_battles.is_empty():
++		return []
++	return _enemy_phase(campaign, rng)
++
++
++static func _enemy_phase(campaign: Campaign, rng: RandomNumberGenerator) -> Array[BattleOrder]:
++	campaign.ally_turn_active = false
  	AiFaction.settle_contests(campaign, rng)
  	for faction: Soldier.Faction in Soldier.Faction.values():
  		if faction != campaign.player:
@@ -1405,20 +2355,32 @@
  var _side: SidePanel
  var _advisor: AdvisorPanel
  var _paper: Newspaper
-@@ -209,6 +210,12 @@
+@@ -209,6 +210,14 @@
  
  var _still: Control
  
 +var _ally_panel: MenuPanel
 +var _ally_pick: MenuSelector
 +var _ally_target: GlyphText
++var _ally_roster: GlyphText
 +var _ally_button: OliveButton
++var _ally_mode_button: OliveButton
 +var _ally_index: = 0
 +
  
  const MODIFIER_KEYS: Array[int] = [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META, KEY_CAPSLOCK, KEY_NUMLOCK, KEY_SCROLLLOCK]
  
-@@ -402,16 +409,44 @@
+@@ -305,6 +314,9 @@
+ 		_advisor.hint_replenish()
+ 	elif fought != null and fought.kind == BattleOrder.Kind.DEFENSE:
+ 		_next_battle()
++	elif _campaign.ally_turn_active:
++		_refresh()
++		_next_battle()
+ 	elif not _campaign.pending_battles.is_empty():
+ 
+ 		_refresh()
+@@ -402,16 +414,55 @@
  	_end_turn = _bar_button("END\nTURN", END_TURN_BUTTON, _end_turn_pressed)
  	_menu = _bar_button("", MENU_BUTTON, _open_game_menu)
  	_menu.badge = StrategyArt.glyph("menu")
@@ -1442,31 +2404,51 @@
 -	add_child(_map)
 +	_map_scroll.add_child(_map)
 +	_ally_panel = MenuPanel.new()
-+	_ally_panel.position = Vector2(76, 334)
-+	_ally_panel.size = Vector2(360, 23)
++	_ally_panel.position = Vector2(76, 316)
++	_ally_panel.size = Vector2(360, 39)
 +	_ally_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 +	_ally_panel.visible = false
 +	add_child(_ally_panel)
 +	_ally_pick = MenuSelector.new()
 +	_ally_pick.arrow_gap = 0.0
 +	_ally_pick.position = Vector2(4, 3)
-+	_ally_pick.size = Vector2(126, 17)
++	_ally_pick.size = Vector2(150, 17)
 +	_ally_pick.changed.connect(_change_ally)
 +	_ally_panel.add_child(_ally_pick)
-+	_ally_target = MenuStyle.label("", Rect2(132, 8, 130, 8), MenuStyle.DIM)
++	_ally_target = MenuStyle.label("", Rect2(158, 7, 88, 10), MenuStyle.DIM)
 +	MenuStyle.content_face(_ally_target)
 +	_ally_target.alignment = HORIZONTAL_ALIGNMENT_CENTER
 +	_ally_panel.add_child(_ally_target)
 +	_ally_button = OliveButton.new()
-+	_ally_button.position = Vector2(263, 3)
-+	_ally_button.size = Vector2(93, 17)
++	_ally_button.position = Vector2(250, 3)
++	_ally_button.size = Vector2(106, 17)
 +	_ally_button.focus_mode = Control.FOCUS_NONE
 +	_ally_button.pressed.connect(_ally_action)
 +	_ally_panel.add_child(_ally_button)
++	_ally_roster = MenuStyle.label("", Rect2(6, 24, 222, 10), MenuStyle.DIM)
++	MenuStyle.content_face(_ally_roster)
++	_ally_panel.add_child(_ally_roster)
++	Tooltip.attach(_ally_roster, _ally_roster_tip)
++	_ally_mode_button = OliveButton.new()
++	_ally_mode_button.position = Vector2(232, 20)
++	_ally_mode_button.size = Vector2(124, 17)
++	_ally_mode_button.focus_mode = Control.FOCUS_NONE
++	_ally_mode_button.pressed.connect(_ally_mode_action)
++	_ally_mode_button.tip = "Switch the company between playing its fight and auto-resolving."
++	_ally_panel.add_child(_ally_mode_button)
  	_side = SidePanel.new()
  	_side.position = SIDE_RECT.position
  	_side.size = SIDE_RECT.size
-@@ -672,6 +707,7 @@
+@@ -647,7 +698,7 @@
+ 	_weather.picture = StrategyArt.weather_picture(weather)
+ 
+ 
+-	_end_turn.disabled = _battle_kit != null or _campaign.opening_pending or previewing
++	_end_turn.disabled = _battle_kit != null or _campaign.opening_pending or previewing or _campaign.ally_turn_active
+ 
+ 	_menu.disabled = not _following and previewing
+ 	if _defense_purchase.visible:
+@@ -672,6 +723,7 @@
  	_map.dice = _dice
  	if _push_followed.is_empty():
  		_map.refresh()
@@ -1474,7 +2456,7 @@
  
  	if not _following and not JournalLog.collapsed and _map.arrows_cross(Rect2(_log.position - MAP_RECT.position, JournalLog.OPEN)):
  		_log.collapse()
-@@ -708,6 +744,96 @@
+@@ -708,16 +760,180 @@
  
  
  
@@ -1492,32 +2474,85 @@
 +	return _campaign.allies[_ally_index]
 +
 +
++func _ally_guest_owned(ally: CampaignAlly) -> int:
++	if _campaign.coop and CoopSession.playing():
++		return CoopSession.ally_owner(ally.id)
++	return -1
++
++
++func _ally_next_order(ally: CampaignAlly, include_auto: bool) -> Array:
++	var targets: = AllyFaction.legal_targets(_campaign)
++	if ally.hold:
++		if include_auto:
++			return [-1, false]
++		return [targets[0], false] if not targets.is_empty() else [-1, true]
++	if ally.target >= 0 and targets.has(ally.target):
++		var at: = targets.find(ally.target)
++		if at + 1 < targets.size():
++			return [targets[at + 1], false]
++		return [-1, true]
++	if include_auto and ally.target < 0 and not targets.is_empty():
++		return [targets[0], false]
++	if targets.is_empty():
++		return [-1, true]
++	return [targets[0], false]
++
++
 +func _ally_action() -> void :
 +	var ally: = _selected_ally()
 +	if ally == null:
 +		return
++	var owner: = _ally_guest_owned(ally)
 +	if _following and _campaign.coop and CoopSession.playing():
-+		var owner: = CoopSession.ally_owner(ally.id)
 +		if owner == CoopSession.own_seat():
-+			var targets: = AllyFaction.legal_targets(_campaign)
-+			var at: = -1
-+			if ally.hold:
-+				at = targets.size()
-+			elif ally.target >= 0:
-+				at = targets.find(ally.target)
-+			else:
-+				at = targets.size() - 1
-+			var next: = posmod(at + 1, targets.size() + 1)
-+			var chosen: = -1 if next >= targets.size() else targets[next]
-+			CoopSession.order_ally(ally.id, chosen)
++			var next: = _ally_next_order(ally, false)
++			CoopSession.order_ally(ally.id, int(next[0]))
 +			UiSounds.play(UiSounds.Cue.STEP)
 +		elif owner < 0:
 +			CoopSession.ask_ally(ally.id)
-+	else:
-+		_campaign.supported_ally = -1 if _campaign.supported_ally == ally.id else ally.id
-+		UiSounds.play(UiSounds.Cue.CONFIRM)
-+		_share()
-+		_refresh_ally_panel()
++		return
++	if owner > 0:
++		return
++	var pick: = _ally_next_order(ally, true)
++	ally.target = int(pick[0])
++	ally.hold = bool(pick[1]) and int(pick[0]) < 0
++	UiSounds.play(UiSounds.Cue.STEP)
++	_share()
++	_refresh_ally_panel()
++
++
++func _ally_mode_action() -> void :
++	var ally: = _selected_ally()
++	if ally == null:
++		return
++	var owner: = _ally_guest_owned(ally)
++	if _following and _campaign.coop and CoopSession.playing():
++		if owner == CoopSession.own_seat():
++			CoopSession.set_ally_play(ally.id, not ally.play)
++			UiSounds.play(UiSounds.Cue.CONFIRM)
++		return
++	if owner > 0:
++		return
++	ally.play = not ally.play
++	UiSounds.play(UiSounds.Cue.CONFIRM)
++	_share()
++	_refresh_ally_panel()
++
++
++func _ally_roster_tip() -> String:
++	var ally: = _selected_ally()
++	if ally == null:
++		return ""
++	var lines: Array[String] = ["TREASURY: %s  (+%s/TURN)" % [Money.full(maxi(ally.money, 0)), Money.full(AllyFaction.INCOME_PER_TURN)]]
++	if not ally.last_result.is_empty():
++		lines.append("LAST: %s" % ally.last_result)
++	for man in ally.men:
++		if man == null:
++			continue
++		lines.append("%s  %s" % [man.name.to_upper(), "WOUNDED" if man.on_standby() else "READY"])
++	if lines.is_empty():
++		lines.append("NO MEN")
++	return "\n".join(lines)
 +
 +
 +func _refresh_ally_panel() -> void :
@@ -1536,11 +2571,43 @@
 +	var target: = "NO TARGET"
 +	if ally.target >= 0 and ally.target < _campaign.map.provinces.size():
 +		target = _campaign.map.provinces[ally.target].name.to_upper()
-+	var owner: = -1
-+	if _campaign.coop and CoopSession.playing():
-+		owner = CoopSession.ally_owner(ally.id)
-+	if _following and _campaign.coop and CoopSession.playing():
-+		if owner == CoopSession.own_seat():
++	var owner: = _ally_guest_owned(ally)
++	var guest_here: = _following and _campaign.coop and CoopSession.playing()
++	var roster: = AllyFaction.fit(ally)
++	var wounded: = ally.men.size() - roster.size()
++	_ally_roster.text = "MEN %d/%d  READY %d  WOUNDED %d  %s" % [ally.men.size(), AllyFaction.MAX_MEN, roster.size(), wounded, Money.short(maxi(ally.money, 0), 1)]
++	var mode_word: = "PLAY" if ally.play else "AUTO"
++	if guest_here and owner == CoopSession.own_seat():
++		if ally.hold:
++			_ally_target.text = "ORDER: HOLD"
++		elif ally.target >= 0:
++			_ally_target.text = "ORDER: %s" % target
++		else:
++			_ally_target.text = "NO ORDER"
++		_ally_button.caption = "CHANGE ORDER"
++		_ally_button.disabled = false
++		_ally_mode_button.caption = "FIGHT: %s" % mode_word
++		_ally_mode_button.disabled = false
++	elif guest_here and owner > 0:
++		_ally_target.text = "PLAYER %d COMMANDS" % owner
++		_ally_button.caption = "TAKEN"
++		_ally_button.disabled = true
++		_ally_mode_button.caption = "FIGHT: %s" % mode_word
++		_ally_mode_button.disabled = true
++	elif guest_here:
++		_ally_target.text = "TARGET: %s" % target
++		_ally_button.caption = "TAKE COMMAND"
++		_ally_button.disabled = false
++		_ally_mode_button.caption = "FIGHT: %s" % mode_word
++		_ally_mode_button.disabled = true
++	else:
++		if owner > 0:
++			_ally_target.text = "PLAYER %d" % owner
++			_ally_button.caption = "TAKEN"
++			_ally_button.disabled = true
++			_ally_mode_button.caption = "FIGHT: %s" % mode_word
++			_ally_mode_button.disabled = true
++		else:
 +			if ally.hold:
 +				_ally_target.text = "ORDER: HOLD"
 +			elif ally.target >= 0:
@@ -1549,29 +2616,19 @@
 +				_ally_target.text = "NO ORDER"
 +			_ally_button.caption = "CHANGE ORDER"
 +			_ally_button.disabled = false
-+		elif owner > 0:
-+			_ally_target.text = "PLAYER %d COMMANDS" % owner
-+			_ally_button.caption = "TAKEN"
-+			_ally_button.disabled = true
-+		else:
-+			_ally_target.text = "TARGET: %s" % target
-+			_ally_button.caption = "TAKE COMMAND"
-+			_ally_button.disabled = false
-+	else:
-+		if owner > 0:
-+			_ally_target.text = "TARGET: %s (P%d)" % [target, owner]
-+		else:
-+			_ally_target.text = "TARGET: %s" % target
-+		var supported: = _campaign.supported_ally == ally.id
-+		_ally_button.caption = "SUPPORTED" if supported else "SUPPORT ALLY"
-+		_ally_button.disabled = false
-+	_ally_button.selected = _campaign.supported_ally == ally.id and not (_following and _campaign.coop)
++			_ally_mode_button.caption = "FIGHT: %s" % mode_word
++			_ally_mode_button.disabled = false
++	_ally_button.selected = false
 +
 +
  func _show_players() -> void :
  	var shown: = _campaign.coop and CoopSession.in_room()
  	_players.visible = shown
-@@ -718,6 +844,8 @@
+ 	if shown:
+ 		_players.show_room(CoopSession.current)
++	_refresh_ally_panel()
+ 	_log.position = LOG_AT - Vector2(0, PlayerStrip.PLATE.y if shown else 0.0)
+ 
  	_map.covered = [Rect2(ADVISOR.position - MAP_RECT.position, ADVISOR.size)]
  	if shown:
  		_map.covered.append(Rect2(_players.position - MAP_RECT.position, _players.size))
@@ -1580,7 +2637,7 @@
  
  
  
-@@ -829,6 +957,8 @@
+@@ -829,6 +1045,8 @@
  	add_child(_card)
  	_host_pointer = CoopPointer.new()
  	add_child(_host_pointer)
@@ -1589,7 +2646,7 @@
  
  	_carry_icon.reparent(_host_pointer, false)
  	_carry_icon.z_index = 0
-@@ -934,7 +1064,7 @@
+@@ -934,7 +1152,7 @@
  		_drawn_controls(self, drawn)
  		over = _click_lands(drawn, at)
  	if over == _map:
@@ -1598,7 +2655,58 @@
  	else:
  		_map._hover(-1)
  	if not refresh and over == _host_hover:
-@@ -2508,11 +2638,16 @@
+@@ -1651,7 +1869,8 @@
+ 
+ 
+ func _free_to_order() -> bool:
+-	return not _campaign.opening_pending and _campaign.pending_battles.is_empty() and _battle_kit == null
++	return not _campaign.opening_pending and not _campaign.ally_turn_active\
++		and _campaign.pending_battles.is_empty() and _battle_kit == null
+ 
+ 
+ 
+@@ -2080,6 +2299,9 @@
+ 		elif order.kind == BattleOrder.Kind.DEFENSE:
+ 			_campaign.pending_battles.push_front(order)
+ 			_next_battle()
++		elif order.ally_id >= 0:
++			_campaign.pending_ally_battles.push_front(order)
++			_next_battle()
+ 		else:
+ 			_refresh()
+ 
+@@ -2093,7 +2315,7 @@
+ 	_given()
+ 	_turn_owners = _campaign.owners()
+ 	var board: = CoopCodec.to_bytes(_campaign) if CoopSession.hosting() else PackedByteArray()
+-	_campaign.pending_battles = TurnRunner.end_turn(_campaign, _campaign.dice())
++	_campaign.pending_battles = TurnRunner.begin_end_turn(_campaign, _campaign.dice())
+ 	_hold_still(true)
+ 	for i in _campaign.pushes.size():
+ 		if _skip_hops:
+@@ -2164,6 +2386,21 @@
+ 
+ 
+ func _next_battle() -> void :
++	while _campaign.ally_turn_active:
++		if not _campaign.pending_ally_battles.is_empty():
++			var ally_order: = _campaign.pending_ally_battles[0]
++			if _dice:
++				_campaign.pending_ally_battles.pop_front()
++				AllyFaction.auto_resolve_order(_campaign, ally_order, _campaign.dice())
++				continue
++			_campaign.pending_ally_battles.pop_front()
++			_selected_province = ally_order.target
++			_picked = -1
++			_campaign.save()
++			_refresh()
++			_fight(ally_order)
++			return
++		_campaign.pending_battles = TurnRunner.continue_end_turn(_campaign, _campaign.dice())
+ 	while not _campaign.pending_battles.is_empty():
+ 		var order: = _campaign.pending_battles[0]
+ 		if not _dice:
+@@ -2508,11 +2745,16 @@
  
  
  
@@ -1616,7 +2724,7 @@
  		if _advisor.is_visible_in_tree() and not _following:
  			targets[_advisor] = ADVISOR.get_center()
  		return targets
-@@ -2535,7 +2670,7 @@
+@@ -2535,7 +2777,7 @@
  	if part == Part.MAP:
  		if targets.has(_advisor) and ADVISOR.has_point(point):
  			return _advisor
@@ -1627,72 +2735,248 @@
  		if (control as Control).get_global_rect().has_point(point):
 --- a/src/campaign/ui/campaign_start.gd
 +++ b/src/campaign/ui/campaign_start.gd
-@@ -32,6 +32,13 @@
- const DIFFICULTY_LABEL: = Rect2(248, 312, 144, 14)
- const DIFFICULTY: = Rect2(248, 326, 144, 25)
+@@ -29,9 +29,21 @@
+ 
+ const BASE_ORDER: Array[int] = [0, 2, 1]
+ const CAPTIONS: Array[Rect2] = [Rect2(156, 278, 84, 20), Rect2(264, 278, 122, 20), Rect2(393, 278, 160, 20)]
+-const DIFFICULTY_LABEL: = Rect2(248, 312, 144, 14)
+-const DIFFICULTY: = Rect2(248, 326, 144, 25)
  const DIFFICULTY_COLORS: Array[Color] = [Color.LIGHT_SKY_BLUE, MenuStyle.ACCENT, MenuStyle.RED]
-+const MAP_MODE: = Rect2(140, 326, 100, 25)
-+const PROVINCE_COUNT: = Rect2(398, 326, 62, 25)
++const SETTINGS_BUTTON: = Rect2(230, 320, 140, 28)
++const SETTINGS_PANEL: = Rect2(160, 70, 320, 220)
++const SETTINGS_LABEL_X: = 24.0
++const SETTINGS_LABEL_W: = 132.0
++const SETTINGS_SELECTOR_X: = 164.0
++const SETTINGS_SELECTOR_W: = 132.0
++const SETTINGS_ROW_Y: Array[float] = [26.0, 64.0, 102.0, 140.0]
++const SETTINGS_CLOSE: = Rect2(100, 182, 120, 24)
 +const MAP_MODES: Array[String] = ["ORIGINAL", "GENERATED"]
 +const GENERATED: = 1
 +
 +static var chosen_mode: = GENERATED
 +static var chosen_provinces: = 20
++static var chosen_companies: = AllyFaction.DEFAULT_COUNT
  
  
  class Caption extends Control:
-@@ -57,6 +64,8 @@
+@@ -56,7 +68,15 @@
+ var _captions: Array[Caption] = []
  var _start_button: OliveButton
  var _back_button: OliveButton
++var _settings_button: OliveButton
++var _settings_shade: MenuShade
++var _settings_panel: MenuPanel
++var _settings_close: OliveButton
++var _settings_open: = false
  var _difficulty: MenuSelector
 +var _map_mode: MenuSelector
 +var _provinces: MenuSelector
++var _companies: MenuSelector
  var _instruction: GlyphText
  var _flash_tween: Tween
  
-@@ -108,6 +117,21 @@
- 	_difficulty.size = DIFFICULTY.size
- 	_difficulty.changed.connect(_change_difficulty)
- 	add_child(_difficulty)
+@@ -68,7 +88,7 @@
+ 	var title: = MenuStyle.title("NEW CAMPAIGN", Rect2(40, 8, 560, 32))
+ 	title.alignment = HORIZONTAL_ALIGNMENT_CENTER
+ 	add_child(title)
+-	_instruction = MenuStyle.value("", Rect2(40, 43, 560, 12), true)
++	_instruction = MenuStyle.value("", Rect2(40, 43, 420, 12), true)
+ 	_show_instruction()
+ 	add_child(_instruction)
+ 	var plate: = MenuPanel.new()
+@@ -99,16 +119,11 @@
+ 	_back_button = _button("BACK", Rect2(16, 320, 110, 28), _back)
+ 	_start_button = _button("CONTINUE", Rect2(464, 320, 160, 28), _start)
+ 	_start_button.press_cue = UiSounds.Cue.NONE
+-	add_child(MenuStyle.label_plate("DIFFICULTY", DIFFICULTY_LABEL, true))
+-	_difficulty = MenuSelector.new()
+-	_difficulty.content_font = true
+-	_difficulty.arrow_gap = 0.0
+-	_difficulty.accessibility_name = Language.text("DIFFICULTY")
+-	_difficulty.position = DIFFICULTY.position
+-	_difficulty.size = DIFFICULTY.size
+-	_difficulty.changed.connect(_change_difficulty)
+-	add_child(_difficulty)
++	_settings_button = _button("SETTINGS", SETTINGS_BUTTON, _open_settings)
++	_build_settings()
++	_show_map_choices()
+ 	_show_difficulty()
++	_show_companies()
+ 	_refresh()
+ 	_leaders[0].grab_focus()
+ 
+@@ -164,6 +179,90 @@
+ 	return button
+ 
+ 
++func _build_settings() -> void :
++	_settings_shade = MenuShade.new()
++	_settings_shade.visible = false
++	_settings_shade.gui_input.connect(_settings_shade_input)
++	add_child(_settings_shade)
++	_settings_panel = MenuPanel.new()
++	_settings_panel.screws = true
++	_settings_panel.position = SETTINGS_PANEL.position
++	_settings_panel.size = SETTINGS_PANEL.size
++	_settings_panel.mouse_filter = Control.MOUSE_FILTER_STOP
++	_settings_panel.visible = false
++	add_child(_settings_panel)
++	_settings_label("DIFFICULTY", 0)
++	_difficulty = MenuSelector.new()
++	_difficulty.content_font = true
++	_difficulty.arrow_gap = 0.0
++	_difficulty.accessibility_name = Language.text("DIFFICULTY")
++	_difficulty.changed.connect(_change_difficulty)
++	_settings_selector(_difficulty, 0)
++	_settings_label("MAP", 1)
 +	_map_mode = MenuSelector.new()
 +	_map_mode.arrow_gap = 0.0
 +	_map_mode.accessibility_name = "MAP"
-+	_map_mode.position = MAP_MODE.position
-+	_map_mode.size = MAP_MODE.size
 +	_map_mode.changed.connect(_change_map_mode)
-+	add_child(_map_mode)
++	_settings_selector(_map_mode, 1)
++	_settings_label("PROVINCES", 2)
 +	_provinces = MenuSelector.new()
 +	_provinces.arrow_gap = 0.0
 +	_provinces.accessibility_name = "PROVINCES"
-+	_provinces.position = PROVINCE_COUNT.position
-+	_provinces.size = PROVINCE_COUNT.size
 +	_provinces.changed.connect(_change_provinces)
-+	add_child(_provinces)
-+	_show_map_choices()
- 	_show_difficulty()
- 	_refresh()
- 	_leaders[0].grab_focus()
-@@ -238,6 +262,8 @@
++	_settings_selector(_provinces, 2)
++	_settings_label("COMPANIES", 3)
++	_companies = MenuSelector.new()
++	_companies.arrow_gap = 0.0
++	_companies.accessibility_name = "ALLIED COMPANIES"
++	_companies.changed.connect(_change_companies)
++	_settings_selector(_companies, 3)
++	_settings_close = OliveButton.new()
++	_settings_close.caption = "CLOSE"
++	_settings_close.position = SETTINGS_CLOSE.position
++	_settings_close.size = SETTINGS_CLOSE.size
++	_settings_close.pressed.connect(_close_settings)
++	_settings_panel.add_child(_settings_close)
++
++
++func _settings_label(text: String, row: int) -> void :
++	_settings_panel.add_child(MenuStyle.label_plate(text,
++		Rect2(SETTINGS_LABEL_X, SETTINGS_ROW_Y[row], SETTINGS_LABEL_W, 22), true))
++
++
++func _settings_selector(selector: MenuSelector, row: int) -> void :
++	selector.position = Vector2(SETTINGS_SELECTOR_X, SETTINGS_ROW_Y[row])
++	selector.size = Vector2(SETTINGS_SELECTOR_W, 24)
++	_settings_panel.add_child(selector)
++
++
++func _open_settings() -> void :
++	if _busy or _settings_open:
++		return
++	_settings_open = true
++	_settings_shade.show()
++	_settings_panel.show()
++	_refresh()
++	_difficulty.grab_focus()
++
++
++func _close_settings() -> void :
++	if not _settings_open:
++		return
++	_settings_open = false
++	_settings_shade.hide()
++	_settings_panel.hide()
++	_refresh()
++	if not _busy:
++		_settings_button.grab_focus()
++
++
++func _settings_shade_input(event: InputEvent) -> void :
++	var click: = event as InputEventMouseButton
++	if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
++		get_viewport().set_input_as_handled()
++		_close_settings()
++
++
+ func _caption_input(event: InputEvent, index: int) -> void :
+ 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+ 		_captions[index].accept_event()
+@@ -237,10 +336,13 @@
+ 	_start_button.disabled = _busy or not available
  	_start_button.caption = "CONTINUE" if available else "COMING SOON"
  	_back_button.disabled = _busy
++	_settings_button.disabled = _busy or _settings_open
  	_difficulty.editable = not _busy
 +	_map_mode.editable = not _busy
 +	_provinces.editable = not _busy and chosen_mode == GENERATED
++	_companies.editable = not _busy
  	_start_button.tip = "" if available else "This campaign is not available yet."
  	_start_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
- 	var footer: = _start_button if available else _back_button
-@@ -263,6 +289,10 @@
- 	_difficulty.focus_neighbor_bottom = footer.get_path()
- 	_difficulty.focus_previous = _leaders[-1].get_path()
- 	_difficulty.focus_next = footer.get_path()
-+	_map_mode.focus_neighbor_top = _leaders[_faction].get_path()
-+	_map_mode.focus_neighbor_bottom = footer.get_path()
-+	_provinces.focus_neighbor_top = _leaders[_faction].get_path()
-+	_provinces.focus_neighbor_bottom = footer.get_path()
- 	_back_button.focus_neighbor_top = _difficulty.get_path()
- 	_back_button.focus_neighbor_bottom = _leaders[_faction].get_path()
- 	_back_button.focus_neighbor_left = footer.get_path()
-@@ -284,6 +314,34 @@
+-	var footer: = _start_button if available else _back_button
+ 	for index in _leaders.size():
+ 		var selected: = index == _faction
+ 		var leader: = _leaders[index]
+@@ -248,33 +350,47 @@
+ 		effect.set_shader_parameter("selected", selected)
+ 		effect.set_shader_parameter("flash", false)
+ 		leader.z_index = 1 if selected else 0
+-		_captions[index].visible = selected and _selection_made
++		_captions[index].visible = not _settings_open and selected and _selection_made
+ 		_captions[index].readout.color = MapView.FACTION_COLORS[FACTION_ORDER[index]] if selected else MenuStyle.TEXT
+ 		leader.focus_neighbor_left = _leaders[posmod(index - 1, _leaders.size())].get_path()
+ 		leader.focus_neighbor_right = _leaders[(index + 1) % _leaders.size()].get_path()
+ 		leader.focus_neighbor_top = _back_button.get_path()
+-		leader.focus_neighbor_bottom = _difficulty.get_path()
++		leader.focus_neighbor_bottom = _settings_button.get_path()
+ 		leader.focus_previous = _back_button.get_path() if index == 0 else _leaders[index - 1].get_path()
+-		leader.focus_next = _difficulty.get_path() if index == _leaders.size() - 1 else _leaders[index + 1].get_path()
++		leader.focus_next = _settings_button.get_path() if index == _leaders.size() - 1 else _leaders[index + 1].get_path()
++	_portraits.visible = not _settings_open
+ 	for index in BASE_ORDER:
+ 		_portraits.move_child(_leaders[index], _portraits.get_child_count() - 1)
+ 	_portraits.move_child(_leaders[_faction], _portraits.get_child_count() - 1)
+-	_difficulty.focus_neighbor_top = _leaders[_faction].get_path()
+-	_difficulty.focus_neighbor_bottom = footer.get_path()
+-	_difficulty.focus_previous = _leaders[-1].get_path()
+-	_difficulty.focus_next = footer.get_path()
+-	_back_button.focus_neighbor_top = _difficulty.get_path()
+-	_back_button.focus_neighbor_bottom = _leaders[_faction].get_path()
+-	_back_button.focus_neighbor_left = footer.get_path()
+-	_back_button.focus_neighbor_right = footer.get_path()
+-	_back_button.focus_previous = footer.get_path() if available else _difficulty.get_path()
++	var leader: = _leaders[_faction]
++	_back_button.focus_neighbor_top = leader.get_path()
++	_back_button.focus_neighbor_bottom = leader.get_path()
++	_back_button.focus_neighbor_left = _settings_button.get_path()
++	_back_button.focus_neighbor_right = _settings_button.get_path()
++	_back_button.focus_previous = _start_button.get_path() if available else _settings_button.get_path()
+ 	_back_button.focus_next = _leaders[0].get_path()
+-	_start_button.focus_neighbor_top = _difficulty.get_path()
+-	_start_button.focus_neighbor_bottom = _leaders[_faction].get_path()
+-	_start_button.focus_neighbor_left = _back_button.get_path()
+-	_start_button.focus_neighbor_right = _back_button.get_path()
+-	_start_button.focus_previous = _difficulty.get_path()
++	_settings_button.focus_neighbor_top = leader.get_path()
++	_settings_button.focus_neighbor_bottom = leader.get_path()
++	_settings_button.focus_neighbor_left = _back_button.get_path()
++	_settings_button.focus_neighbor_right = _start_button.get_path()
++	_settings_button.focus_previous = _back_button.get_path()
++	_settings_button.focus_next = _start_button.get_path()
++	_start_button.focus_neighbor_top = _settings_button.get_path()
++	_start_button.focus_neighbor_bottom = leader.get_path()
++	_start_button.focus_neighbor_left = _settings_button.get_path()
++	_start_button.focus_neighbor_right = _settings_button.get_path()
++	_start_button.focus_previous = _settings_button.get_path()
+ 	_start_button.focus_next = _back_button.get_path()
++	_difficulty.focus_neighbor_top = _settings_close.get_path()
++	_difficulty.focus_neighbor_bottom = _map_mode.get_path()
++	_map_mode.focus_neighbor_top = _difficulty.get_path()
++	_map_mode.focus_neighbor_bottom = _provinces.get_path()
++	_provinces.focus_neighbor_top = _map_mode.get_path()
++	_provinces.focus_neighbor_bottom = _companies.get_path()
++	_companies.focus_neighbor_top = _provinces.get_path()
++	_companies.focus_neighbor_bottom = _settings_close.get_path()
++	_settings_close.focus_neighbor_top = _companies.get_path()
++	_settings_close.focus_neighbor_bottom = _difficulty.get_path()
+ 
+ 
+ func _change_difficulty(step: int) -> void :
+@@ -284,6 +400,51 @@
  	_show_difficulty()
  
  
@@ -1715,6 +2999,23 @@
 +	_show_map_choices()
 +
 +
++func _change_companies(step: int) -> void :
++	if _busy:
++		return
++	var at: = AllyFaction.COUNTS.find(AllyFaction.normalize_count(chosen_companies))
++	chosen_companies = AllyFaction.COUNTS[posmod(maxi(at, 0) + step, AllyFaction.COUNTS.size())]
++	_show_companies()
++
++
++func _show_companies() -> void :
++	if _companies == null:
++		return
++	var count: = AllyFaction.normalize_count(chosen_companies)
++	_companies.value = AllyFaction.count_label(count)
++	_companies.accessibility_description = AllyFaction.count_accessibility(count)
++	_companies.editable = not _busy
++
++
 +func _show_map_choices() -> void :
 +	if _map_mode == null:
 +		return
@@ -1727,7 +3028,7 @@
  func _show_difficulty() -> void :
  	_difficulty.value = Settings.NAMES[Settings.difficulty]
  	_difficulty.value_tint = DIFFICULTY_COLORS[Settings.difficulty]
-@@ -330,9 +388,35 @@
+@@ -330,9 +491,41 @@
  
  
  
@@ -1735,10 +3036,11 @@
 -	var rng_seed: = randi()
 -	var campaign: = Campaign.begin(Granovia.randomized(rng_seed), faction, Settings.difficulty, rng_seed)
 +static func begin(faction: Soldier.Faction, path: String, seed_value: = -1,
-+		map_mode: = -1, province_count: = -1) -> Campaign:
++		map_mode: = -1, province_count: = -1, company_count: = -1) -> Campaign:
 +	var rng_seed: = seed_value
 +	var mode: = map_mode
 +	var count: = province_count
++	var companies: = company_count
 +	if CoopSession.playing() and not CoopSession.hosting():
 +		if rng_seed < 0:
 +			rng_seed = CoopSession.host_seed()
@@ -1749,6 +3051,8 @@
 +			mode = 0 if CoopSession.host_original() else 1
 +		if count < 0:
 +			count = CoopSession.host_provinces()
++		if companies < 0:
++			companies = CoopSession.host_companies()
 +	else:
 +		if rng_seed < 0:
 +			rng_seed = randi()
@@ -1756,16 +3060,31 @@
 +			mode = chosen_mode
 +		if count < 0:
 +			count = chosen_provinces
++		if companies < 0:
++			companies = chosen_companies
++	companies = AllyFaction.normalize_count(companies)
 +	if CoopSession.hosting():
 +		CoopSession.share_seed(rng_seed)
-+		CoopSession.share_campaign_options(mode == 0, count)
++		CoopSession.share_campaign_options(mode == 0, count, companies)
 +	var world: WorldMap = Granovia.build() if mode == 0 else Granovia.randomized(rng_seed, count)
 +	if world == null:
 +		return null
-+	var campaign: = Campaign.begin(world, faction, Settings.difficulty, rng_seed)
++	var campaign: = Campaign.begin(world, faction, Settings.difficulty, rng_seed, companies)
  
  
  	campaign.coop = is_instance_valid(CoopSession.current)
+@@ -355,7 +548,10 @@
+ func _unhandled_input(event: InputEvent) -> void :
+ 	if event.is_action_pressed(&"ui_cancel"):
+ 		get_viewport().set_input_as_handled()
+-		_back()
++		if _settings_open:
++			_close_settings()
++		else:
++			_back()
+ 
+ 
+ func _go(scene: String) -> void :
 --- a/src/campaign/ui/map_view.gd
 +++ b/src/campaign/ui/map_view.gd
 @@ -39,11 +39,12 @@
@@ -1791,7 +3110,19 @@
  var _overlay: ShaderMaterial
  var _labels: Control
  
-@@ -257,13 +259,13 @@
+@@ -235,6 +237,11 @@
+ 
+ var _laid: Array = []
+ var _hovered: = -1
++var _mouse_down: = false
++var _dragging: = false
++var _press_at: = Vector2.ZERO
++var _drag_remainder: = Vector2.ZERO
++const DRAG_THRESHOLD: = 4.0
+ 
+ 
+ func _ready() -> void :
+@@ -257,13 +264,13 @@
  		_overlay.set_shader_parameter("sea_step", SEA_STEP)
  
  
@@ -1812,7 +3143,7 @@
  	_labels = Control.new()
  	_labels.mouse_filter = Control.MOUSE_FILTER_IGNORE
  	add_child(_labels)
-@@ -492,14 +494,14 @@
+@@ -492,14 +499,14 @@
  
  func _shade() -> void :
  	var owners: = PackedInt32Array()
@@ -1830,7 +3161,7 @@
  	if campaign != null:
  		for province in campaign.map.provinces:
  			owners[province.id] = province.owner
-@@ -527,6 +529,12 @@
+@@ -527,6 +534,12 @@
  	var mask: = StrategyArt.map_mask(layout_id)
  	mask.convert(Image.FORMAT_L8)
  	_ids = mask.get_data()
@@ -1843,7 +3174,7 @@
  	_overlay.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
  	if not _painting_override:
  		_painting = StrategyArt.map_painting(layout_id)
-@@ -540,7 +548,7 @@
+@@ -540,7 +553,7 @@
  	_overlay.set_shader_parameter("hovered", -1)
  	_takeover = 1.0
  	var old: = PackedInt32Array()
@@ -1852,7 +3183,7 @@
  	old.fill(NO_CHANGE)
  	_overlay.set_shader_parameter("old_owners", old)
  	_show_painting()
-@@ -587,6 +595,10 @@
+@@ -587,6 +600,10 @@
  		marks["three_way"] = Vector2(MARK_OFFSET.x, - MARK_OFFSET.y)
  	if province.contest_by != Province.NO_OWNER:
  		marks["contested"] = MARK_OFFSET
@@ -1863,7 +3194,7 @@
  	return marks
  
  
-@@ -622,8 +634,8 @@
+@@ -622,8 +639,8 @@
  	var from: = Orders.origin(campaign, picked)
  	if from == Province.NO_OWNER:
  		var point: = province_point(picked)
@@ -1874,7 +3205,7 @@
  		return _lay_arrow(approach, [], -1, picked, ATTACK_RING)
  	var counter: = _counter_rect(province_point(from))
  	return _lay_arrow(counter.get_center(), [counter.grow(2)], from, picked, ATTACK_RING)
-@@ -656,7 +668,7 @@
+@@ -656,7 +673,7 @@
  				var arc: = _trim(_arc(from, end, side * bow * distance), tail, stops)
  				var astray: = 0
  				for point in arc:
@@ -1883,7 +3214,7 @@
  				var lengths: = _lengths(arc)
  				var short: = lengths[-1] < ARROW_LEAST
  				var middle: = arc[floori((arc.size() - 1) / 2.0)]
-@@ -866,7 +878,7 @@
+@@ -866,7 +883,7 @@
  		while reach <= LANDING_REACH:
  			var spot: = (at + line * reach).round()
  			var box: = Rect2(spot - Vector2.ONE * (BOAT / 2 + 1), Vector2.ONE * (BOAT + 2))
@@ -1892,7 +3223,7 @@
  			and _free_run(spot, at, stops) >= BOAT / 2 + ARROW_ROOM\
  			and _ground(box, WATER) == int(box.get_area()) and _clear_between(spot, at, id):
  				return spot
-@@ -889,7 +901,7 @@
+@@ -889,7 +906,7 @@
  	if _sea_ids.is_empty():
  		_sea_ids = _open_sea()
  	var at: = province_point(id)
@@ -1901,7 +3232,7 @@
  	var best: = at
  	var nearest: = INF
  	for i in _ids.size():
-@@ -911,8 +923,8 @@
+@@ -911,8 +928,8 @@
  func _open_sea() -> PackedByteArray:
  	var sea: = PackedByteArray()
  	sea.resize(_ids.size())
@@ -1912,7 +3243,7 @@
  	var queue: Array[int] = []
  	for index in _ids.size():
  		if index >= width and index < _ids.size() - width\
-@@ -1046,7 +1058,7 @@
+@@ -1046,7 +1063,7 @@
  		return
  	if _reaches.is_empty():
  		_reaches.resize(campaign.map.provinces.size())
@@ -1921,7 +3252,62 @@
  		for i in _ids.size():
  			var id: = _ids[i]
  			if id < _reaches.size():
-@@ -1105,9 +1117,9 @@
+@@ -1073,12 +1090,34 @@
+ 		return
+ 	var motion: = event as InputEventMouseMotion
+ 	if motion != null:
+-		_hover(_province_at(motion.position))
++		if _mouse_down and (motion.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
++			if not _dragging and motion.position.distance_to(_press_at) >= DRAG_THRESHOLD:
++				_dragging = true
++			if _dragging:
++				_drag_by(motion.relative)
++				accept_event()
++				return
++		if not _dragging:
++			_hover(_province_at(motion.position))
+ 		return
+ 	var click: = event as InputEventMouseButton
+-	if click == null or not click.pressed or click.button_index != MOUSE_BUTTON_LEFT:
++	if click == null or click.button_index != MOUSE_BUTTON_LEFT:
++		return
++	if click.pressed:
++		accept_event()
++		_mouse_down = true
++		_dragging = false
++		_press_at = click.position
++		_drag_remainder = Vector2.ZERO
++		return
++	if not _mouse_down:
+ 		return
+ 	accept_event()
++	var was_dragging: = _dragging
++	_mouse_down = false
++	_dragging = false
++	if was_dragging:
++		return
+ 	var id: = _province_at(click.position)
+ 	if id >= 0:
+ 		province_clicked.emit(id)
+@@ -1086,6 +1125,17 @@
+ 		missed.emit()
+ 
+ 
++func _drag_by(relative: Vector2) -> void :
++	_drag_remainder += relative
++	var step: = Vector2(roundi(_drag_remainder.x), roundi(_drag_remainder.y))
++	_drag_remainder -= step
++	var scroll: = get_parent() as ScrollContainer
++	if scroll == null or step == Vector2.ZERO:
++		return
++	scroll.scroll_horizontal -= int(step.x)
++	scroll.scroll_vertical -= int(step.y)
++
++
+ 
+ func _hover(id: int) -> void :
+ 	if id != _hovered:
+@@ -1105,9 +1155,9 @@
  
  
  func _id_at(point: Vector2) -> int:
@@ -1933,7 +3319,7 @@
  
  
  
-@@ -1175,18 +1187,18 @@
+@@ -1175,18 +1225,18 @@
  
  
  func _ground(rect: Rect2, id: int) -> int:
@@ -1955,7 +3341,7 @@
  
  
  
-@@ -1201,7 +1213,7 @@
+@@ -1201,7 +1251,7 @@
  
  func _centered(text: String, x: float, y: float) -> Rect2:
  	var width: = text.length() * 8 * NAME_SCALE
@@ -2059,17 +3445,18 @@
  
  
  
-@@ -144,6 +145,9 @@
+@@ -144,6 +145,10 @@
  
  
  var faction: = Soldier.Faction.US
 +var campaign_seed: = -1
 +var campaign_original: = false
 +var campaign_provinces: = 20
++var campaign_companies: = 1
  
  
  
-@@ -255,6 +259,65 @@
+@@ -255,6 +260,76 @@
  	return current.link.my_seat if playing() else 0
  
  
@@ -2085,6 +3472,10 @@
 +	return current.campaign_provinces if is_instance_valid(current) else 20
 +
 +
++static func host_companies() -> int:
++	return AllyFaction.normalize_count(current.campaign_companies) if is_instance_valid(current) else 1
++
++
 +static func ask_ally(ally_id: int) -> void :
 +	if is_instance_valid(current) and not current.link.hosting and current.link.state == CoopLink.State.MATCHED:
 +		current.link.send(message(Message.ALLY, ally_id))
@@ -2093,6 +3484,11 @@
 +static func order_ally(ally_id: int, target_id: int) -> void :
 +	if is_instance_valid(current) and not current.link.hosting and current.link.state == CoopLink.State.MATCHED:
 +		current.link.send(message(Message.ALLY_ORDER, {"ally": ally_id, "target": target_id}))
++
++
++static func set_ally_play(ally_id: int, play: bool) -> void :
++	if is_instance_valid(current) and not current.link.hosting and current.link.state == CoopLink.State.MATCHED:
++		current.link.send(message(Message.ALLY_ORDER, {"ally": ally_id, "play": play}))
 +
 +
 +static func ally_owner(ally_id: int) -> int:
@@ -2112,21 +3508,23 @@
 +		current._send_changes()
 +
 +
-+static func share_campaign_options(original: bool, provinces: int) -> void :
++static func share_campaign_options(original: bool, provinces: int, companies: = 1) -> void :
 +	if hosting():
 +		current.campaign_original = original
 +		current.campaign_provinces = clampi(provinces,
 +			LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
++		current.campaign_companies = AllyFaction.normalize_count(companies)
 +		current._stale = true
 +		current._wait = 0.0
 +		current._send_changes()
 +
 +
-+static func choose_campaign_options(original: bool, provinces: int) -> void :
++static func choose_campaign_options(original: bool, provinces: int, companies: = 1) -> void :
 +	if hosting():
 +		current.campaign_original = original
 +		current.campaign_provinces = clampi(provinces,
 +			LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
++		current.campaign_companies = AllyFaction.normalize_count(companies)
 +		current._stale = true
 +		current._wait = 0.0
 +		current.rules_changed.emit()
@@ -2135,7 +3533,7 @@
  
  
  
-@@ -593,6 +656,7 @@
+@@ -593,6 +668,7 @@
  	code = ""
  	names.clear()
  	claims.clear()
@@ -2143,28 +3541,30 @@
  	scores.clear()
  	view = {}
  	_ride = []
-@@ -601,6 +665,9 @@
+@@ -601,6 +677,10 @@
  	plays = Plays.CAMPAIGN
  	custom = CoopRoomMap.new()
  	faction = Soldier.Faction.US
 +	campaign_seed = -1
 +	campaign_original = false
 +	campaign_provinces = 20
++	campaign_companies = 1
  	reconnecting = false
  	handed = false
  	_campaign = null
-@@ -626,6 +693,10 @@
+@@ -626,6 +706,11 @@
  
  func _room_opened(opened: String) -> void :
  	code = opened
 +	campaign_seed = -1
 +	campaign_original = false
 +	campaign_provinces = 20
++	campaign_companies = 1
 +	ally_claims.clear()
  	names = {CoopLink.HOST: Settings.player_name}
  	_known.clear()
  	_owed.clear()
-@@ -671,6 +742,7 @@
+@@ -671,6 +756,7 @@
  	_owed.erase(seat)
  	names.erase(seat)
  	claims.erase(seat)
@@ -2172,21 +3572,21 @@
  	scores.erase(seat)
  	ready_seats.erase(seat)
  	_stale = true
-@@ -895,7 +967,12 @@
+@@ -895,7 +981,12 @@
  		return false
  	if not _send(Message.SCORES, scores):
  		return false
 -	if not _send(Message.RULES, {"friendly_fire": friendly_fire}):
 +	var rules: = {"friendly_fire": friendly_fire,
 +		"original": campaign_original, "provinces": campaign_provinces,
-+		"allies": ally_claims}
++		"companies": campaign_companies, "allies": ally_claims}
 +	if campaign_seed >= 0:
 +		rules["seed"] = campaign_seed
 +	if not _send(Message.RULES, rules):
  		return false
  	if not _send(Message.READY, {"seats": ready_seats}):
  		return false
-@@ -991,6 +1068,27 @@
+@@ -991,6 +1082,35 @@
  		and CoopClaims.claim(Army.squad(_campaign), claims, seat, _campaign.army[place]):
  			_stale = true
  			players_changed.emit()
@@ -2202,19 +3602,27 @@
 +		var order: Dictionary = payload
 +		var ally_id: Variant = order.get("ally")
 +		var target_id: Variant = order.get("target")
-+		if ally_id is int and ally_claims.get(seat, -1) == ally_id and target_id is int\
++		var play: Variant = order.get("play")
++		if ally_id is int and ally_claims.get(seat, -1) == ally_id\
 +		and ally_id >= 0 and ally_id < _campaign.allies.size():
-+			var target: int = target_id
-+			if target == -1 or AllyFaction.target_allowed(_campaign, target):
-+				var ally: = _campaign.allies[ally_id]
-+				ally.target = target
-+				ally.hold = target == -1
++			var ally: = _campaign.allies[ally_id]
++			var changed: = false
++			if target_id is int:
++				var target: int = target_id
++				if target == -1 or AllyFaction.target_allowed(_campaign, target):
++					ally.target = target
++					ally.hold = target == -1
++					changed = true
++			if play is bool:
++				ally.play = play
++				changed = true
++			if changed:
 +				_stale = true
 +				players_changed.emit()
  	elif kind == Message.TRAP and payload is Dictionary and CoopCodec.plain(payload):
  		trap_asked.emit(seat, payload)
  	elif kind == Message.KIT and payload is Dictionary and payload.get("slot") is int and payload.get("item") is String:
-@@ -1048,6 +1146,25 @@
+@@ -1048,6 +1168,28 @@
  			var on: Variant = sent.get("friendly_fire")
  			if on is bool:
  				friendly_fire = on
@@ -2228,6 +3636,9 @@
 +			if provinces is int:
 +				campaign_provinces = clampi(provinces,
 +					LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
++			var companies: Variant = sent.get("companies")
++			if companies is int:
++				campaign_companies = AllyFaction.normalize_count(companies)
 +			var allies: Variant = sent.get("allies")
 +			if allies is Dictionary:
 +				ally_claims.clear()
@@ -2240,18 +3651,29 @@
  		Message.READY:
  
  			var seats: Variant = sent.get("seats")
+--- a/src/levels/tutorial/tutorial.gd
++++ b/src/levels/tutorial/tutorial.gd
+@@ -211,7 +211,6 @@
+ 
+ 
+ 
+-	_tick_clear_exit(delta)
+ 	if _finished:
+ 		return
+ 	if course == null or not is_instance_valid(player) or player.dead:
 --- a/src/menu/coop_screen.gd
 +++ b/src/menu/coop_screen.gd
-@@ -316,6 +316,8 @@
+@@ -316,6 +316,9 @@
  var _faction: MenuSelector
  var _difficulty: MenuSelector
  var _friendly_fire: MenuSelector
 +var _campaign_map: MenuSelector
 +var _campaign_provinces: MenuSelector
++var _campaign_companies: MenuSelector
  
  
  var _battle: MenuSelector
-@@ -725,6 +727,10 @@
+@@ -725,6 +728,11 @@
  		_faction = _add_pick("FACTION", SEATS_TOP + SEAT_STEP, _step_faction)
  	_difficulty = _add_pick("DIFFICULTY", SEATS_TOP + 2 * SEAT_STEP, _step_difficulty)
  	_friendly_fire = _add_pick("FRIENDLY FIRE", SEATS_TOP + 3 * SEAT_STEP, _step_friendly_fire)
@@ -2259,16 +3681,18 @@
 +		var map_top: = ROOM.position.y + LOBBY_CODE + 4
 +		_campaign_map = _add_pick("MAP", map_top, _step_campaign_map)
 +		_campaign_provinces = _add_pick("PROVINCES", map_top + PICK, _step_campaign_provinces)
++		_campaign_companies = _add_pick("COMPANIES", map_top + 2 * PICK, _step_campaign_companies)
  	_tell_pick()
  	_show_pick()
  	_show_rules()
-@@ -750,12 +756,15 @@
+@@ -750,12 +758,16 @@
  	var picks: Array[Control] = [_battle if quick else _faction, _difficulty, _friendly_fire]
  	if custom:
  		picks[0] = _configure
 +	elif _campaign_map != null:
 +		picks.append(_campaign_map)
 +		picks.append(_campaign_provinces)
++		picks.append(_campaign_companies)
  	var first: = foot[-2] if update else _start
  	for i in picks.size():
  		picks[i].focus_neighbor_top = picks[maxi(i - 1, 0)].get_path()
@@ -2279,16 +3703,16 @@
  	if _map_picker != null:
  		return
  
-@@ -846,11 +855,36 @@
+@@ -846,11 +858,49 @@
  	_session.friendly_fire = not _session.friendly_fire
  
  
 +func _step_campaign_map(_step: int) -> void :
 +	if _busy or not CoopSession.hosting():
 +		return
-+	CoopSession.choose_campaign_options(not _session.campaign_original, _session.campaign_provinces)
++	CoopSession.choose_campaign_options(not _session.campaign_original, _session.campaign_provinces,
++		_session.campaign_companies)
 +	_show_rules()
-+
 +
 +func _step_campaign_provinces(step: int) -> void :
 +	if _busy or not CoopSession.hosting() or _session.campaign_original:
@@ -2297,7 +3721,16 @@
 +	var at: = counts.find(_session.campaign_provinces)
 +	if at < 0:
 +		at = counts.find(20)
-+	CoopSession.choose_campaign_options(false, counts[posmod(at + step, counts.size())])
++	CoopSession.choose_campaign_options(false, counts[posmod(at + step, counts.size())],
++		_session.campaign_companies)
++	_show_rules()
++
++func _step_campaign_companies(step: int) -> void :
++	if _busy or not CoopSession.hosting():
++		return
++	var at: = AllyFaction.COUNTS.find(AllyFaction.normalize_count(_session.campaign_companies))
++	var next: = AllyFaction.COUNTS[posmod(maxi(at, 0) + step, AllyFaction.COUNTS.size())]
++	CoopSession.choose_campaign_options(_session.campaign_original, _session.campaign_provinces, next)
 +	_show_rules()
 +
 +
@@ -2313,15 +3746,30 @@
 +		_campaign_provinces.value = "%d PROV" % _session.campaign_provinces
 +		_campaign_provinces.editable = not _busy and CoopSession.hosting() and not _session.campaign_original
 +		_campaign_provinces.modulate = Color.WHITE if not _session.campaign_original else Color(1, 1, 1, 0.45)
++	if _campaign_companies != null:
++		_campaign_companies.value = AllyFaction.count_label(_session.campaign_companies)
++		_campaign_companies.editable = not _busy and CoopSession.hosting()
++		_campaign_companies.accessibility_description = AllyFaction.count_accessibility(_session.campaign_companies)
  
  
  
-@@ -1180,6 +1214,8 @@
+@@ -1129,7 +1179,8 @@
+ 
+ 
+ func _start_campaign() -> void :
+-	if _busy or not _session.everyone_ready() or CampaignStart.begin(_session.faction, Campaign.SAVE_PATH) == null:
++	if _busy or not _session.everyone_ready() or CampaignStart.begin(_session.faction, Campaign.SAVE_PATH,
++			-1, -1, -1, _session.campaign_companies) == null:
+ 		return
+ 	CampaignStart.sting(get_tree(), _session.faction)
+ 	_leave(Campaign.MAP_SCENE)
+@@ -1180,6 +1231,9 @@
  		_title.text = HEADINGS[_session.plays]
  	_faction = null
  	_battle = null
 +	_campaign_map = null
 +	_campaign_provinces = null
++	_campaign_companies = null
  	_configure = null
  	_map_title = null
  	_difficulty = null

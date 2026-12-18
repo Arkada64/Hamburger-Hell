@@ -12,8 +12,11 @@ const SPREAD_GAIN: = 2.0
 # the first shot, whose spray pattern is otherwise zero.
 const BLOOM_DEGREES: = 2.0
 
-const BULLET_REACH: = 3.0
-const BULLET_PRESSURE: = 0.22
+const BULLET_REACH: = 4.0
+const BULLET_PRESSURE: = 0.32
+
+# Extra pressure when a round passes within Soldier.NEAR_MISS of the head.
+const NEAR_MISS_PRESSURE: = 0.22
 
 const BLAST_REACH: = 5.0
 const BLAST_PRESSURE: = 0.85
