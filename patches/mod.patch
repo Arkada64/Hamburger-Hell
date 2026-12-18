@@ -1057,10 +1057,11 @@
  
 --- a/src/campaign/model/campaign.gd
 +++ b/src/campaign/model/campaign.gd
-@@ -237,13 +237,14 @@
+@@ -236,14 +236,19 @@
+ 	campaign.player = player_faction
  	campaign.difficulty = level
  	campaign.rng_seed = rng_seed
- 
+-
 -	world.provinces[Granovia.HILL_712].owner = Soldier.Faction.WARLORD\
 -	if player_faction == Soldier.Faction.GPA else Soldier.Faction.GPA
 -
@@ -1068,6 +1069,11 @@
 -	if player_faction == Soldier.Faction.GPA:
 -		world.provinces[CampaignOpening.TANK_TARGET].owner = Soldier.Faction.US
 -		world.provinces[CampaignOpening.RIVER_TARGET].owner = Soldier.Faction.WARLORD
++	if CampaignLayoutGenerator.is_generated(world.layout_id):
++		var pinned: = CampaignLayoutGenerator.pin(world.layout_id)
++		if pinned != &"":
++			world.layout_id = pinned
++
 +	if FactionStarts.ENABLED:
 +		FactionStarts.apply(world, player_faction, rng_seed)
 +	else:
@@ -1079,6 +1085,17 @@
  
  
  	for province in world.provinces:
+@@ -375,6 +380,10 @@
+ 		province.center = layout.provinces[id].center
+ 		province.neighbors.assign(layout.provinces[id].neighbors)
+ 		province.coast = layout.provinces[id].coast
++	if CampaignLayoutGenerator.is_generated(campaign.map.layout_id):
++		var pinned: = CampaignLayoutGenerator.pin(campaign.map.layout_id)
++		if pinned != &"":
++			campaign.map.layout_id = pinned
+ 	campaign._retire_equipment()
+ 	Roster.repair_faces(campaign)
+ 	if not campaign.squad_initialized:
 --- a/src/campaign/ui/campaign_start.gd
 +++ b/src/campaign/ui/campaign_start.gd
 @@ -330,8 +330,18 @@

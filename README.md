@@ -102,8 +102,8 @@ New campaigns no longer pick from a fixed layout list. `Granovia.randomized()` d
 - Province borders are wavy Voronoi cells around the centers. Neighbors come from shared mask borders; coast flags come from provinces that touch water.
 - Each layout gets a matching 440x328 mask image and a matching RGB painting (sea, sand, lowlands, fields, forest, rock).
 - Generated layouts must pass `WorldMap.validate()`. Bad graphs retry with another attempt.
-- Layout data and images are cached in `user://campaign_layouts/`. Campaign save/load uses the same layout id and rebuilds the same map.
-- Old fixed layout files still load by id for old saves. The code no longer keeps a fixed list of them.
+- Layout data and images are cached in `user://campaign_layouts/`. New campaigns also copy their layout, mask, and painting into a `saved-<seed>_<settings>/` snapshot and save that snapshot id. Loading reads the snapshot, so later generator tuning does not change the map or art of an existing save.
+- Older generated saves with a `seed-<number>` id load from an older cached folder if the settings key changed, then pin to a snapshot. Old fixed layout files still load by id for old saves. The code no longer keeps a fixed list of them.
 - Set `ENABLED = false` in `layout_generator.gd` to make new campaigns use the original map again.
 
 ### 9. Faction starting territories
@@ -223,7 +223,7 @@ The patch is a unified diff with paths relative to the recovered project root. A
 
 - The mod was built and boot-tested with a local copy of the recovered project and Godot 4.7.2.
 - Script parse checks, editor import, export build, and headless boot passed at each pass.
-- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, seeded campaign maps, faction starts, and co-op seed changes still need more live testing.
+- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, seeded campaign maps, faction starts, co-op seed, and saved layout snapshot changes still need more live testing.
 - No live automated battle test is included in this repository.
 
 ## Notes

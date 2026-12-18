@@ -9,10 +9,13 @@ extends RefCounted
 # Generated layouts use ids like "seed-123456". The generator caches the
 # layout JSON and PNG images in user://campaign_layouts/ so saves and the map
 # view reuse the same result. Change a tunable below and the cache key changes.
+# Campaigns pin their layout into a "saved-" snapshot so later tunable changes
+# do not change the map or art of an existing save.
 
 const ENABLED: = true
 const VERSION: = 7
 const PREFIX: = "seed-"
+const SAVED_PREFIX: = "saved-"
 
 const MAP_WIDTH: = 440
 const MAP_HEIGHT: = 328
@@ -82,7 +85,16 @@ static func layout_id_for(seed: int) -> StringName:
 
 
 static func is_generated(layout_id: StringName) -> bool:
-	return seed_of(layout_id) >= 0
+	return seed_of(layout_id) >= 0 or is_saved(layout_id)
+
+
+static func is_saved(layout_id: StringName) -> bool:
+	var text: = String(layout_id)
+	if not text.begins_with(SAVED_PREFIX):
+		return false
+	var rest: = text.substr(SAVED_PREFIX.length())
+	return not rest.is_empty() and not rest.contains("/")\
+		and not rest.contains("\\") and not rest.contains("..")
 
 
 static func seed_of(layout_id: StringName) -> int:
@@ -97,6 +109,18 @@ static func seed_of(layout_id: StringName) -> int:
 
 
 static func ensure(layout_id: StringName) -> Dictionary:
+	if is_saved(layout_id):
+		var saved_key: = "saved|" + String(layout_id)
+		if _cache.has(saved_key):
+			return _cache[saved_key]
+		var saved_dir: = _saved_dir(layout_id)
+		if not _complete(saved_dir):
+			return {}
+		var saved: = _load(layout_id, saved_dir + "layout.json", saved_dir + "mask.png",
+			saved_dir + "painting.png")
+		if not saved.is_empty():
+			_cache[saved_key] = saved
+		return saved
 	var seed: = seed_of(layout_id)
 	if seed < 0:
 		return {}
@@ -104,15 +128,14 @@ static func ensure(layout_id: StringName) -> Dictionary:
 	if _cache.has(key):
 		return _cache[key]
 	var dir: = _cache_dir(layout_id)
-	var layout_path: = dir + "layout.json"
-	var mask_path: = dir + "mask.png"
-	var painting_path: = dir + "painting.png"
-	if FileAccess.file_exists(layout_path) and FileAccess.file_exists(mask_path) \
-	and FileAccess.file_exists(painting_path):
-		var loaded: = _load(layout_id, layout_path, mask_path, painting_path)
+	if not _complete(dir):
+		dir = _find_cached_dir(layout_id)
+	if not dir.is_empty():
+		var loaded: = _load(layout_id, dir + "layout.json", dir + "mask.png", dir + "painting.png")
 		if not loaded.is_empty():
 			_cache[key] = loaded
 			return loaded
+	dir = _cache_dir(layout_id)
 	var layout: = _generate(seed, layout_id)
 	if layout.is_empty():
 		push_error("Campaign layout generator failed for seed %d" % seed)
@@ -120,6 +143,34 @@ static func ensure(layout_id: StringName) -> Dictionary:
 	_write(dir, layout)
 	_cache[key] = layout
 	return layout
+
+
+# Copy a generated layout and its art into a stable snapshot. Saved campaigns
+# use the returned id so generator tunable changes cannot alter them.
+static func pin(layout_id: StringName) -> StringName:
+	if is_saved(layout_id):
+		return layout_id if not ensure(layout_id).is_empty() else &""
+	if seed_of(layout_id) < 0:
+		return &""
+	var layout: = ensure(layout_id)
+	if layout.is_empty():
+		return &""
+	var source: = _cache_dir(layout_id)
+	if not _complete(source):
+		source = _find_cached_dir(layout_id)
+	var tag: = source.get_base_dir().get_file() if not source.is_empty() else _settings_key()
+	if tag.begins_with(String(layout_id) + "_"):
+		tag = tag.substr(String(layout_id).length() + 1)
+	var saved_id: = StringName(SAVED_PREFIX + str(seed_of(layout_id)) + "_" + tag)
+	var dir: = _saved_dir(saved_id)
+	if not _complete(dir):
+		var copy: = layout.duplicate()
+		copy["id"] = saved_id
+		_write(dir, copy)
+		if not _complete(dir):
+			push_error("Could not save campaign layout snapshot %s" % saved_id)
+			return &""
+	return saved_id
 
 
 static func apply(map: WorldMap, layout_id: StringName) -> bool:
@@ -151,6 +202,36 @@ static func _cache_key(layout_id: StringName) -> String:
 
 static func _cache_dir(layout_id: StringName) -> String:
 	return "%s%s_%s/" % [CACHE_ROOT, String(layout_id), _settings_key()]
+
+
+static func _saved_dir(layout_id: StringName) -> String:
+	return "%s%s/" % [CACHE_ROOT, String(layout_id)]
+
+
+static func _complete(dir: String) -> bool:
+	return not dir.is_empty() and FileAccess.file_exists(dir + "layout.json")\
+		and FileAccess.file_exists(dir + "mask.png")\
+		and FileAccess.file_exists(dir + "painting.png")
+
+
+static func _find_cached_dir(layout_id: StringName) -> String:
+	var root: = DirAccess.open(CACHE_ROOT)
+	if root == null:
+		return ""
+	var prefix: = String(layout_id) + "_"
+	var best: = ""
+	var best_time: = -1
+	for name in root.get_directories():
+		if not name.begins_with(prefix):
+			continue
+		var dir: = CACHE_ROOT + name + "/"
+		if not _complete(dir):
+			continue
+		var time: = FileAccess.get_modified_time(dir + "layout.json")
+		if time > best_time:
+			best_time = time
+			best = dir
+	return best
 
 
 static func _settings_key() -> String:
