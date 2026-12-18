@@ -1055,3 +1055,117 @@
  	var path: = MAP_MASK if layout_id == &"original" else MAP_LAYOUT % [layout_id, "mask"]
  	return (load(path) as Texture2D).get_image()
  
+--- a/src/campaign/model/campaign.gd
++++ b/src/campaign/model/campaign.gd
+@@ -237,13 +237,14 @@
+ 	campaign.difficulty = level
+ 	campaign.rng_seed = rng_seed
+ 
+-	world.provinces[Granovia.HILL_712].owner = Soldier.Faction.WARLORD\
+-	if player_faction == Soldier.Faction.GPA else Soldier.Faction.GPA
+-
+-
+-	if player_faction == Soldier.Faction.GPA:
+-		world.provinces[CampaignOpening.TANK_TARGET].owner = Soldier.Faction.US
+-		world.provinces[CampaignOpening.RIVER_TARGET].owner = Soldier.Faction.WARLORD
++	if FactionStarts.ENABLED:
++		FactionStarts.apply(world, player_faction, rng_seed)
++	else:
++		world.provinces[Granovia.HILL_712].owner = Soldier.Faction.WARLORD\
++		if player_faction == Soldier.Faction.GPA else Soldier.Faction.GPA
++		if player_faction == Soldier.Faction.GPA:
++			world.provinces[CampaignOpening.TANK_TARGET].owner = Soldier.Faction.US
++			world.provinces[CampaignOpening.RIVER_TARGET].owner = Soldier.Faction.WARLORD
+ 
+ 
+ 	for province in world.provinces:
+--- a/src/campaign/ui/campaign_start.gd
++++ b/src/campaign/ui/campaign_start.gd
+@@ -330,8 +330,18 @@
+ 
+ 
+ 
+-static func begin(faction: Soldier.Faction, path: String) -> Campaign:
+-	var rng_seed: = randi()
++static func begin(faction: Soldier.Faction, path: String, seed_value: = -1) -> Campaign:
++	var rng_seed: = seed_value
++	if rng_seed < 0:
++		if CoopSession.playing() and not CoopSession.hosting():
++			rng_seed = CoopSession.host_seed()
++			if rng_seed < 0:
++				push_warning("Co-op guest has no host campaign seed.")
++				return null
++		else:
++			rng_seed = randi()
++	if CoopSession.hosting():
++		CoopSession.share_seed(rng_seed)
+ 	var campaign: = Campaign.begin(Granovia.randomized(rng_seed), faction, Settings.difficulty, rng_seed)
+ 
+ 
+--- a/src/coop/coop_session.gd
++++ b/src/coop/coop_session.gd
+@@ -144,6 +144,7 @@
+ 
+ 
+ var faction: = Soldier.Faction.US
++var campaign_seed: = -1
+ 
+ 
+ 
+@@ -255,6 +256,18 @@
+ 	return current.link.my_seat if playing() else 0
+ 
+ 
++static func host_seed() -> int:
++	return current.campaign_seed if is_instance_valid(current) else -1
++
++
++static func share_seed(seed_value: int) -> void:
++	if hosting() and seed_value >= 0:
++		current.campaign_seed = seed_value
++		current._stale = true
++		current._wait = 0.0
++		current._send_changes()
++
++
+ 
+ 
+ 
+@@ -601,6 +614,7 @@
+ 	plays = Plays.CAMPAIGN
+ 	custom = CoopRoomMap.new()
+ 	faction = Soldier.Faction.US
++	campaign_seed = -1
+ 	reconnecting = false
+ 	handed = false
+ 	_campaign = null
+@@ -626,6 +640,7 @@
+ 
+ func _room_opened(opened: String) -> void :
+ 	code = opened
++	campaign_seed = -1
+ 	names = {CoopLink.HOST: Settings.player_name}
+ 	_known.clear()
+ 	_owed.clear()
+@@ -895,7 +910,10 @@
+ 		return false
+ 	if not _send(Message.SCORES, scores):
+ 		return false
+-	if not _send(Message.RULES, {"friendly_fire": friendly_fire}):
++	var rules: = {"friendly_fire": friendly_fire}
++	if campaign_seed >= 0:
++		rules["seed"] = campaign_seed
++	if not _send(Message.RULES, rules):
+ 		return false
+ 	if not _send(Message.READY, {"seats": ready_seats}):
+ 		return false
+@@ -1048,6 +1066,9 @@
+ 			var on: Variant = sent.get("friendly_fire")
+ 			if on is bool:
+ 				friendly_fire = on
++			var shared_seed: Variant = sent.get("seed")
++			if shared_seed is int and shared_seed >= 0:
++				campaign_seed = shared_seed
+ 		Message.READY:
+ 
+ 			var seats: Variant = sent.get("seats")

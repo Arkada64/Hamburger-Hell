@@ -82,12 +82,13 @@ Moving fire:
 
 Player guns now add direct spread on top of the weapon pattern, movement spread, and suppression cone:
 
-- Base deviation is 0.45 degrees.
-- Stance adds 0.55 degrees standing, 0.30 crouching, and 0.15 prone.
-- Movement adds up to 1.8 degrees at full speed, capped at 1.4x normal move speed.
-- Missing health adds up to 2.2 degrees at zero health.
-- Rate of fire adds up to 1.4 degrees. It builds with the spray count over 4 fast shots and fades to zero when the gap since the last shot reaches 0.35 s.
-- A healthy, still, standing player's first slow shot gets 1.0 degree of extra spread. A wounded player firing fast on the move gets several degrees more.
+- Base deviation is 0.28 degrees.
+- Stance adds 0.42 degrees standing, 0.24 crouching, and 0.12 prone.
+- Movement adds up to 1.25 degrees at full speed, capped at 1.4x normal move speed.
+- Missing health adds up to 1.5 degrees at zero health.
+- Rate of fire adds up to 0.95 degrees. It builds with the spray count over 4 fast shots and fades to zero when the gap since the last shot reaches 0.35 s.
+- Aiming down sight scales all direct deviation by 0.38 at full aim.
+- A healthy, still, standing player's first slow shot gets 0.70 degrees hip fire and 0.27 degrees aimed. A wounded player firing fast on the move gets more.
 - This applies only to player firearms. Set `ENABLED = false` in `accuracy.gd` to restore the old accuracy.
 
 ### 8. Seeded campaign maps
@@ -95,13 +96,32 @@ Player guns now add direct spread on top of the weapon pattern, movement spread,
 New campaigns no longer pick from a fixed layout list. `Granovia.randomized()` derives a seed from the campaign seed and builds a generated 12-province layout with id `seed-<number>`.
 
 - The same campaign seed always makes the same map.
-- The generator places sea along the bottom edge with a 75% chance of a left or right side sea, then picks 12 spread-out centers inside the land.
+- Sea is always at the bottom edge. There is a 75% chance of a left or right side sea, a 22% chance of both sides, and a 22% chance of a top sea. One or two bays cut into random sea edges.
+- Border warp and painting noise scales also vary by seed.
+- The generator picks 12 spread-out centers inside the land.
 - Province borders are wavy Voronoi cells around the centers. Neighbors come from shared mask borders; coast flags come from provinces that touch water.
 - Each layout gets a matching 440x328 mask image and a matching RGB painting (sea, sand, lowlands, fields, forest, rock).
 - Generated layouts must pass `WorldMap.validate()`. Bad graphs retry with another attempt.
 - Layout data and images are cached in `user://campaign_layouts/`. Campaign save/load uses the same layout id and rebuilds the same map.
 - Old fixed layout files still load by id for old saves. The code no longer keeps a fixed list of them.
 - Set `ENABLED = false` in `layout_generator.gd` to make new campaigns use the original map again.
+
+### 9. Faction starting territories
+
+Each player faction gets its own start, and the exact provinces vary by seed:
+
+- US player: US starts with no ground. GPA and Warlord split the map; GPA gets 5 to 8 provinces.
+- Warlord player: Warlord grows from Dhal Stronghold and Smugglers' Cove and gets 4 to 6 provinces. GPA keeps Hill 712 and The Estate for the opening missions.
+- GPA player: GPA gets 3 to 5 provinces from a seeded anchor. US keeps Port Alrin; Warlord keeps Alrin Docks and Dhal Stronghold, so GPA opening targets stay enemy-held.
+- Territories grow from seeded anchors by neighboring provinces, so starts stay mostly connected.
+- Set `ENABLED = false` in `faction_starts.gd` to use the old fixed start flips.
+
+### 10. Co-op host campaign seed
+
+- The host picks the campaign seed once and shares it in the room rules message.
+- Guests store the host seed. A guest that starts a campaign uses that seed instead of rolling a new random seed.
+- If no host seed is known, a guest refuses to start a random campaign.
+- Reconnect and host resync send the seed again. Leaving a room clears it.
 
 ## Tuning
 
@@ -115,7 +135,8 @@ Most tuning is in small files with named constants:
 | `src/battle/enemies/field_advance.gd` | Open-ground cover chance, cover hold time, leave chance, Deathmatch bounding. |
 | `src/battle/enemies/moving_fire.gd` | Moving spread, close-range distance, shot interval, hit return-fire timing, sprite show time. |
 | `src/battle/player/accuracy.gd` | Player base deviation, stance, movement, missing health, and rate-of-fire spread. |
-| `src/campaign/maps/layout_generator.gd` | Seeded 12-province map shape, sea depth, center spacing, border warp, painting style. |
+| `src/campaign/maps/layout_generator.gd` | Seeded 12-province map shape, sea sides, bays, sea depth, center spacing, border warp, painting style. |
+| `src/campaign/maps/faction_starts.gd` | Seeded starting ownership by player faction, fixed start provinces, and start size ranges. |
 | `src/battle/props/spawn_zone.gd` | `SPAWN_COVER` (how many men get cover posts) and `ON_COVER` (how many hold posts). |
 
 Each feature has an `ENABLED` switch where it has its own tuning file. Set it to `false` to turn that feature off.
@@ -138,21 +159,25 @@ Main modified constants:
 | `moving_fire.gd` | `SPREAD` / `CLOSE_SPREAD` / `CLOSE_RANGE` | 2.4x / 1.0x / 7.0 m |
 | `moving_fire.gd` | `INTERVAL` / `SHOW` | 0.9 to 1.6 s / 0.14 s |
 | `moving_fire.gd` | `HIT_DELAY` / `HIT_WINDOW` | 0.12 s / 0.6 s |
-| `accuracy.gd` | `BASE_DEGREES` | 0.45 deg |
-| `accuracy.gd` | `STANCE_DEGREES` | 0.55 / 0.30 / 0.15 deg |
-| `accuracy.gd` | `MOVE_DEGREES` / `MOVE_SPEED_CAP` | 1.8 deg / 1.4x |
-| `accuracy.gd` | `WOUND_DEGREES` | 2.2 deg |
-| `accuracy.gd` | `RAPID_DEGREES` / `RAPID_GAP` / `RAPID_SHOTS` | 1.4 deg / 0.35 s / 4 |
+| `accuracy.gd` | `BASE_DEGREES` | 0.28 deg |
+| `accuracy.gd` | `STANCE_DEGREES` | 0.42 / 0.24 / 0.12 deg |
+| `accuracy.gd` | `MOVE_DEGREES` / `MOVE_SPEED_CAP` | 1.25 deg / 1.4x |
+| `accuracy.gd` | `WOUND_DEGREES` | 1.5 deg |
+| `accuracy.gd` | `RAPID_DEGREES` / `RAPID_GAP` / `RAPID_SHOTS` | 0.95 deg / 0.35 s / 4 |
+| `accuracy.gd` | `AIM_SCALE` | 0.38 |
 | `layout_generator.gd` | `MAP_WIDTH` / `MAP_HEIGHT` / `PROVINCE_COUNT` | 440 / 328 / 12 |
-| `layout_generator.gd` | `BOTTOM_DEPTH` / `SIDE_DEPTH` | 30 to 78 / 22 to 68 px |
-| `layout_generator.gd` | `SIDE_SEA_CHANCE` / `COAST_WAVE` / `COAST_NOISE` | 0.75 / 12 px / 8 px |
+| `layout_generator.gd` | `BOTTOM_DEPTH` / `SIDE_DEPTH` / `TOP_DEPTH` | 30 to 78 / 22 to 68 / 18 to 52 px |
+| `layout_generator.gd` | `SIDE_SEA_CHANCE` / `BOTH_SIDES_CHANCE` / `TOP_SEA_CHANCE` | 0.75 / 0.22 / 0.22 |
+| `layout_generator.gd` | `BAY_COUNT` / `BAY_DEPTH` / `BAY_WIDTH` | 1 to 2 / 10 to 26 px / 20 to 46 px |
+| `layout_generator.gd` | `COAST_WAVE` / `COAST_NOISE` | 12 px / 8 px |
 | `layout_generator.gd` | `CENTER_WATER_MARGIN` / `CENTER_EDGE_MARGIN` / `CENTER_CANDIDATES` | 16 px / 18 px / 64 |
-| `layout_generator.gd` | `BORDER_WARP` / `GENERATION_ATTEMPTS` | 7 px / 12 |
+| `layout_generator.gd` | `BORDER_WARP` / `BORDER_WARP_MIN` / `GENERATION_ATTEMPTS` | 7 px / 3 px / 12 |
+| `faction_starts.gd` | `US_GPA_SIZE` / `WARLORD_SIZE` / `GPA_SIZE` | 5 to 8 / 4 to 6 / 3 to 5 |
 | `spawn_zone.gd` | `SPAWN_COVER` / `ON_COVER` | 1.0 / 0.65 |
 
 ## Repository contents
 
-- `patches/mod.patch`: unified diff for the seven edited base scripts.
+- `patches/mod.patch`: unified diff for the ten edited base scripts.
 - `mod/src/battle/suppression.gd`: new.
 - `mod/src/battle/squad/ally_combat.gd`: new.
 - `mod/src/battle/enemies/window_defense.gd`: new.
@@ -160,6 +185,7 @@ Main modified constants:
 - `mod/src/battle/enemies/moving_fire.gd`: new.
 - `mod/src/battle/player/accuracy.gd`: new.
 - `mod/src/campaign/maps/layout_generator.gd`: new.
+- `mod/src/campaign/maps/faction_starts.gd`: new.
 
 The patch edits these base scripts:
 
@@ -170,6 +196,9 @@ The patch edits these base scripts:
 - `src/battle/weapons/blast.gd`
 - `src/campaign/maps/granovia.gd`
 - `src/campaign/ui/strategy_art.gd`
+- `src/campaign/model/campaign.gd`
+- `src/campaign/ui/campaign_start.gd`
+- `src/coop/coop_session.gd`
 
 ## How to use
 
@@ -194,7 +223,7 @@ The patch is a unified diff with paths relative to the recovered project root. A
 
 - The mod was built and boot-tested with a local copy of the recovered project and Godot 4.7.2.
 - Script parse checks, editor import, export build, and headless boot passed at each pass.
-- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, and seeded campaign map changes still need more live testing.
+- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, seeded campaign maps, faction starts, and co-op seed changes still need more live testing.
 - No live automated battle test is included in this repository.
 
 ## Notes

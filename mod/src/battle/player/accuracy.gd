@@ -8,23 +8,26 @@ extends RefCounted
 const ENABLED: = true
 
 # Small base deviation even at full health, standing still, firing slowly.
-const BASE_DEGREES: = 0.45
+const BASE_DEGREES: = 0.28
 
 # Stance deviation: stand, crouch, prone.
-const STANCE_DEGREES: Array[float] = [0.55, 0.3, 0.15]
+const STANCE_DEGREES: Array[float] = [0.42, 0.24, 0.12]
 
 # Movement deviation at full run speed. Falls off with actual speed.
-const MOVE_DEGREES: = 1.8
+const MOVE_DEGREES: = 1.25
 const MOVE_SPEED_CAP: = 1.4
 
 # Deviation at zero health. Scales with missing health.
-const WOUND_DEGREES: = 2.2
+const WOUND_DEGREES: = 1.5
 
 # Rate-of-fire deviation. Builds with fast successive shots and fades when
 # the gap between shots is longer than RAPID_GAP seconds.
-const RAPID_DEGREES: = 1.4
+const RAPID_DEGREES: = 0.95
 const RAPID_GAP: = 0.35
 const RAPID_SHOTS: = 4.0
+
+# Aiming down sight scales all direct deviation down to this share.
+const AIM_SCALE: = 0.38
 
 
 static func extra_degrees(man: Player, gun: WeaponData, spray: float, since_shot: float) -> float:
@@ -39,4 +42,5 @@ static func extra_degrees(man: Player, gun: WeaponData, spray: float, since_shot
 	var recent: = clampf(1.0 - maxf(since_shot, 0.0) / RAPID_GAP, 0.0, 1.0)
 	var heat: = clampf(spray / RAPID_SHOTS, 0.0, 1.0)
 	total += RAPID_DEGREES * recent * heat
-	return total
+	var aimed: = lerpf(1.0, AIM_SCALE, clampf(man.aim_amount, 0.0, 1.0))
+	return total * aimed

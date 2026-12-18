@@ -11,7 +11,7 @@ extends RefCounted
 # view reuse the same result. Change a tunable below and the cache key changes.
 
 const ENABLED: = true
-const VERSION: = 6
+const VERSION: = 7
 const PREFIX: = "seed-"
 
 const MAP_WIDTH: = 440
@@ -23,23 +23,35 @@ const CACHE_ROOT: = "user://campaign_layouts/"
 const CENTER_ORIGIN: = Vector2(20, 4)
 const CENTER_SCALE: = 1.25
 
-# Sea shape. Sea is always along the bottom edge, with one optional side sea.
+# Sea shape. Sea is always along the bottom edge. One or both sides and the
+# top may also be sea, with optional bays.
 const BOTTOM_DEPTH: Array[float] = [30.0, 78.0]
 const SIDE_DEPTH: Array[float] = [22.0, 68.0]
+const TOP_DEPTH: Array[float] = [18.0, 52.0]
 const SIDE_SEA_CHANCE: = 0.75
+const BOTH_SIDES_CHANCE: = 0.22
+const TOP_SEA_CHANCE: = 0.22
+const BOTTOM_WITH_TOP_DEPTH: Array[float] = [24.0, 58.0]
+const SIDE_DEPTH_BOTH: Array[float] = [18.0, 52.0]
+const BAY_COUNT: Array[int] = [1, 2]
+const BAY_DEPTH: Array[float] = [10.0, 26.0]
+const BAY_WIDTH: Array[float] = [20.0, 46.0]
 const COAST_WAVE: = 12.0
 const COAST_NOISE: = 8.0
 const COAST_NOISE_FREQUENCY: = 0.014
 const MIN_BOTTOM_DEPTH: = 8.0
-const MAX_BOTTOM_DEPTH: = 108.0
+const MAX_BOTTOM_DEPTH: = 112.0
 const MIN_SIDE_DEPTH: = 8.0
-const MAX_SIDE_DEPTH: = 92.0
+const MAX_SIDE_DEPTH: = 88.0
+const MIN_TOP_DEPTH: = 6.0
+const MAX_TOP_DEPTH: = 64.0
 
 # Province centers and borders.
 const CENTER_EDGE_MARGIN: = 18.0
 const CENTER_WATER_MARGIN: = 16
 const CENTER_CANDIDATES: = 64
 const BORDER_WARP: = 7.0
+const BORDER_WARP_MIN: = 3.0
 const BORDER_WARP_FREQUENCY: = 0.028
 const GENERATION_ATTEMPTS: = 12
 
@@ -47,6 +59,8 @@ const GENERATION_ATTEMPTS: = 12
 const SHORE_SAND_WIDTH: = 10.0
 const FIELD_STRIDE: = 4
 const FIELD_ROW: = 8
+const TERRAIN_FREQUENCY: Array[float] = [0.016, 0.03]
+const DETAIL_FREQUENCY: Array[float] = [0.08, 0.14]
 const SEA_BASE: Array[float] = [0.12, 0.27, 0.45]
 const SAND_COLOR: Array[float] = [0.69, 0.64, 0.48]
 const ROCK_COLOR: Array[float] = [0.52, 0.48, 0.42]
@@ -143,12 +157,16 @@ static func _settings_key() -> String:
 	var values: Array[String] = [
 		str(VERSION), str(MAP_WIDTH), str(MAP_HEIGHT), str(PROVINCE_COUNT),
 		str(CENTER_ORIGIN), str(CENTER_SCALE),
-		str(BOTTOM_DEPTH), str(SIDE_DEPTH), str(SIDE_SEA_CHANCE),
+		str(BOTTOM_DEPTH), str(SIDE_DEPTH), str(TOP_DEPTH), str(SIDE_SEA_CHANCE),
+		str(BOTH_SIDES_CHANCE), str(TOP_SEA_CHANCE), str(BOTTOM_WITH_TOP_DEPTH),
+		str(SIDE_DEPTH_BOTH), str(BAY_COUNT), str(BAY_DEPTH), str(BAY_WIDTH),
 		str(COAST_WAVE), str(COAST_NOISE), str(COAST_NOISE_FREQUENCY),
 		str(MIN_BOTTOM_DEPTH), str(MAX_BOTTOM_DEPTH), str(MIN_SIDE_DEPTH), str(MAX_SIDE_DEPTH),
+		str(MIN_TOP_DEPTH), str(MAX_TOP_DEPTH),
 		str(CENTER_EDGE_MARGIN), str(CENTER_WATER_MARGIN), str(CENTER_CANDIDATES),
-		str(BORDER_WARP), str(BORDER_WARP_FREQUENCY), str(GENERATION_ATTEMPTS),
+		str(BORDER_WARP), str(BORDER_WARP_MIN), str(BORDER_WARP_FREQUENCY), str(GENERATION_ATTEMPTS),
 		str(SHORE_SAND_WIDTH), str(FIELD_STRIDE), str(FIELD_ROW),
+		str(TERRAIN_FREQUENCY), str(DETAIL_FREQUENCY),
 		str(SEA_BASE), str(SAND_COLOR), str(ROCK_COLOR), str(FOREST_COLOR),
 		str(REGION_TINTS), str(PROVINCE_REGION),
 	]
@@ -177,7 +195,9 @@ static func _attempt(seed: int) -> Dictionary:
 	noise.frequency = COAST_NOISE_FREQUENCY
 	noise.fractal_octaves = 2
 
-	var bottom_base: = rng.randf_range(BOTTOM_DEPTH[0], BOTTOM_DEPTH[1])
+	var top_sea: = rng.randf() < TOP_SEA_CHANCE
+	var bottom_range: = BOTTOM_WITH_TOP_DEPTH if top_sea else BOTTOM_DEPTH
+	var bottom_base: = rng.randf_range(bottom_range[0], bottom_range[1])
 	var bottom_a: = rng.randf_range(5.0, COAST_WAVE)
 	var bottom_b: = rng.randf_range(2.0, COAST_WAVE * 0.55)
 	var bottom_fa: = rng.randf_range(0.012, 0.026)
@@ -191,22 +211,84 @@ static func _attempt(seed: int) -> Dictionary:
 		bottom_depth[x] = clampf(bottom_base + wave + noise.get_noise_2d(x, 0.0) * COAST_NOISE,
 			MIN_BOTTOM_DEPTH, MAX_BOTTOM_DEPTH)
 
-	var side: = -1
+	var left_sea: = false
+	var right_sea: = false
 	if rng.randf() < SIDE_SEA_CHANCE:
-		side = 0 if rng.randf() < 0.5 else 1
-	var side_depth: = PackedFloat32Array()
-	side_depth.resize(height)
-	var side_base: = rng.randf_range(SIDE_DEPTH[0], SIDE_DEPTH[1])
-	var side_a: = rng.randf_range(4.0, COAST_WAVE * 0.8)
-	var side_b: = rng.randf_range(2.0, COAST_WAVE * 0.45)
-	var side_fa: = rng.randf_range(0.016, 0.034)
-	var side_fb: = rng.randf_range(0.045, 0.08)
-	var side_pa: = rng.randf_range(0.0, TAU)
-	var side_pb: = rng.randf_range(0.0, TAU)
-	for y in height:
-		var wave: = sin(y * side_fa + side_pa) * side_a + sin(y * side_fb + side_pb) * side_b
-		side_depth[y] = clampf(side_base + wave + noise.get_noise_2d(0.0, y) * COAST_NOISE,
-			MIN_SIDE_DEPTH, MAX_SIDE_DEPTH)
+		if rng.randf() < 0.5:
+			left_sea = true
+		else:
+			right_sea = true
+		if rng.randf() < BOTH_SIDES_CHANCE:
+			left_sea = true
+			right_sea = true
+	var side_range: = SIDE_DEPTH_BOTH if left_sea and right_sea else SIDE_DEPTH
+	var left_depth: = PackedFloat32Array()
+	var right_depth: = PackedFloat32Array()
+	left_depth.resize(height)
+	right_depth.resize(height)
+	for which in 2:
+		if (which == 0 and not left_sea) or (which == 1 and not right_sea):
+			continue
+		var side_base: = rng.randf_range(side_range[0], side_range[1])
+		var side_a: = rng.randf_range(4.0, COAST_WAVE * 0.8)
+		var side_b: = rng.randf_range(2.0, COAST_WAVE * 0.45)
+		var side_fa: = rng.randf_range(0.016, 0.034)
+		var side_fb: = rng.randf_range(0.045, 0.08)
+		var side_pa: = rng.randf_range(0.0, TAU)
+		var side_pb: = rng.randf_range(0.0, TAU)
+		for y in height:
+			var wave: = sin(y * side_fa + side_pa) * side_a + sin(y * side_fb + side_pb) * side_b
+			var depth: = clampf(side_base + wave + noise.get_noise_2d(float(which * width), float(y)) * COAST_NOISE,
+				MIN_SIDE_DEPTH, MAX_SIDE_DEPTH)
+			if which == 0:
+				left_depth[y] = depth
+			else:
+				right_depth[y] = depth
+
+	var top_depth: = PackedFloat32Array()
+	top_depth.resize(width)
+	if top_sea:
+		var top_base: = rng.randf_range(TOP_DEPTH[0], TOP_DEPTH[1])
+		var top_a: = rng.randf_range(3.0, COAST_WAVE * 0.6)
+		var top_b: = rng.randf_range(1.5, COAST_WAVE * 0.3)
+		var top_fa: = rng.randf_range(0.014, 0.03)
+		var top_fb: = rng.randf_range(0.04, 0.072)
+		var top_pa: = rng.randf_range(0.0, TAU)
+		var top_pb: = rng.randf_range(0.0, TAU)
+		for x in width:
+			var wave: = sin(x * top_fa + top_pa) * top_a + sin(x * top_fb + top_pb) * top_b
+			top_depth[x] = clampf(top_base + wave + noise.get_noise_2d(float(x), float(height)) * COAST_NOISE,
+				MIN_TOP_DEPTH, MAX_TOP_DEPTH)
+
+	for i in rng.randi_range(BAY_COUNT[0], BAY_COUNT[1]):
+		var edges: Array[int] = [0]
+		if left_sea:
+			edges.append(1)
+		if right_sea:
+			edges.append(2)
+		if top_sea:
+			edges.append(3)
+		var edge: int = edges[rng.randi_range(0, edges.size() - 1)]
+		var bay_depth: = rng.randf_range(BAY_DEPTH[0], BAY_DEPTH[1])
+		var bay_width: = rng.randf_range(BAY_WIDTH[0], BAY_WIDTH[1])
+		if edge == 0 or edge == 3:
+			var center: = rng.randf_range(0.0, float(width - 1))
+			for x in width:
+				var offset: = (x - center) / bay_width
+				var cut: = bay_depth * exp(-offset * offset)
+				if edge == 0:
+					bottom_depth[x] = minf(MAX_BOTTOM_DEPTH, bottom_depth[x] + cut)
+				else:
+					top_depth[x] = minf(MAX_TOP_DEPTH, top_depth[x] + cut)
+		else:
+			var center: = rng.randf_range(0.0, float(height - 1))
+			for y in height:
+				var offset: = (y - center) / bay_width
+				var cut: = bay_depth * exp(-offset * offset)
+				if edge == 1:
+					left_depth[y] = minf(MAX_SIDE_DEPTH, left_depth[y] + cut)
+				else:
+					right_depth[y] = minf(MAX_SIDE_DEPTH, right_depth[y] + cut)
 
 	var mask_bytes: = PackedByteArray()
 	mask_bytes.resize(size)
@@ -220,9 +302,11 @@ static func _attempt(seed: int) -> Dictionary:
 			var water: = false
 			if y >= height - int(round(bottom_depth[x])):
 				water = true
-			elif side == 0 and x < int(round(side_depth[y])):
+			elif top_sea and y < int(round(top_depth[x])):
 				water = true
-			elif side == 1 and x >= width - int(round(side_depth[y])):
+			elif left_sea and x < int(round(left_depth[y])):
+				water = true
+			elif right_sea and x >= width - int(round(right_depth[y])):
 				water = true
 			var index: = y * width + x
 			if water:
@@ -258,16 +342,17 @@ static func _attempt(seed: int) -> Dictionary:
 		return {}
 	centers.sort_custom(_south_to_north)
 
+	var warp_scale: = rng.randf_range(BORDER_WARP_MIN, BORDER_WARP)
 	var warp := _warp_params(rng)
 	for y in height:
 		for x in width:
 			var index: = y * width + x
 			if water_dist[index] == 0:
 				continue
-			var wx: = x + sin(y * BORDER_WARP_FREQUENCY + warp[0]) * BORDER_WARP \
-				+ sin((x + y) * BORDER_WARP_FREQUENCY * 0.7 + warp[1]) * BORDER_WARP * 0.4
-			var wy: = y + sin(x * BORDER_WARP_FREQUENCY + warp[2]) * BORDER_WARP \
-				+ sin((x - y) * BORDER_WARP_FREQUENCY * 0.7 + warp[3]) * BORDER_WARP * 0.4
+			var wx: = x + sin(y * BORDER_WARP_FREQUENCY + warp[0]) * warp_scale \
+				+ sin((x + y) * BORDER_WARP_FREQUENCY * 0.7 + warp[1]) * warp_scale * 0.4
+			var wy: = y + sin(x * BORDER_WARP_FREQUENCY + warp[2]) * warp_scale \
+				+ sin((x - y) * BORDER_WARP_FREQUENCY * 0.7 + warp[3]) * warp_scale * 0.4
 			var nearest: = 0
 			var best: = INF
 			for id in centers.size():
@@ -430,12 +515,12 @@ static func _paint(rng: RandomNumberGenerator, mask_bytes: PackedByteArray,
 	var terrain_noise: = FastNoiseLite.new()
 	terrain_noise.seed = rng.randi() & 0x7fffffff
 	terrain_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	terrain_noise.frequency = 0.022
+	terrain_noise.frequency = rng.randf_range(TERRAIN_FREQUENCY[0], TERRAIN_FREQUENCY[1])
 	terrain_noise.fractal_octaves = 3
 	var detail_noise: = FastNoiseLite.new()
 	detail_noise.seed = rng.randi() & 0x7fffffff
 	detail_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	detail_noise.frequency = 0.11
+	detail_noise.frequency = rng.randf_range(DETAIL_FREQUENCY[0], DETAIL_FREQUENCY[1])
 	detail_noise.fractal_octaves = 2
 	var sea_phase: = rng.randf_range(0.0, TAU)
 	for y in height:
