@@ -1,0 +1,977 @@
+--- a/src/battle/enemies/soldier.gd
++++ b/src/battle/enemies/soldier.gd
+@@ -320,6 +320,12 @@
+ const SUPPRESS_SECONDS: = 6.0
+ 
+ 
++const FIELD_FLANK_DELAY: = 1.8
++const FIELD_FLANK_COOLDOWN: = 5.0
++const COMBAT_SMOKE_INTERVAL: = 16.0
++const SMOKE_MIN: = 8.0
++
++
+ const GROUND_COVER_REACH: = 4.0
+ 
+ 
+@@ -574,6 +580,7 @@
+ 
+ static var _next_grenade: = 0.0
+ static var _next_squad_smoke: = 0.0
++static var _next_combat_smoke: = 0.0
+ 
+ static var _next_enemy_grenade: = 0.0
+ 
+@@ -843,6 +850,8 @@
+ 
+ var _flinch: = 0
+ var _flash_left: = 0.0
++var _moving_next: = 0.0
++var _hit_fire_left: = 0.0
+ var _death_row: = BODY_DEATH_ROWS[0]
+ 
+ var _laid_out: = false
+@@ -880,6 +889,8 @@
+ var _lost_for: = 0.0
+ 
+ var _suppress_left: = 0.0
++var suppression: = 0.0
++var _suppress_cover_next: = 0.0
+ 
+ var _tracked_for: = 0.0
+ var _look_left: = 0.0
+@@ -911,6 +922,7 @@
+ var _throw_grenade: GrenadeData
+ 
+ var _smoked: Node3D
++var _smoke_used: = false
+ 
+ 
+ 
+@@ -927,6 +939,9 @@
+ var _flare_at: = Vector3.ZERO
+ var _flanked: = false
+ var _waiting_to_flank: = false
++var _field_flank_wait: = 0.0
++var _field_flank_next: = 0.0
++var _advance_next: = 0.0
+ var _fell_back: = false
+ 
+ var _shaken: = false
+@@ -986,6 +1001,10 @@
+ 
+ var _place_cover_against: = Vector3.INF
+ var _place_relook_at: = 0.0
++var _ally_cover_left: = 0.0
++var _left_post: = false
++var _hold_new_cover: = false
++var _post_retry_next: = 0.0
+ 
+ 
+ var _fleeing_grenade: = 0
+@@ -1089,8 +1108,9 @@
+ 		return (maker as Soldier).faction
+ 	if maker is Player:
+ 		return player_faction
+-	if maker.is_in_group(Groups.CONVOY_TARGETS):
+-		return int(maker.get(&"faction"))
++	var side: Variant = maker.get(&"faction")
++	if side is int:
++		return side
+ 	return _SKIP_ABORT
+ 
+ 
+@@ -1270,28 +1290,31 @@
+ 
+ 
+ static func bullet_passed(tree: SceneTree, from: Vector3, to: Vector3, shooter: Node3D) -> void :
+-	if not is_instance_valid(shooter) or not tree.has_group(Groups.ENEMIES):
++	if not is_instance_valid(shooter):
+ 		return
+ 	var skip_side: = _hostile_skip_side(shooter)
+ 	if skip_side == _SKIP_ABORT:
+ 		return
+-	var miss_sq: = NEAR_MISS * NEAR_MISS
+-	var min_x: = minf(from.x, to.x) - NEAR_MISS
+-	var max_x: = maxf(from.x, to.x) + NEAR_MISS
+-	var min_y: = minf(from.y, to.y) - NEAR_MISS
+-	var max_y: = maxf(from.y, to.y) + NEAR_MISS
+-	var min_z: = minf(from.z, to.z) - NEAR_MISS
+-	var max_z: = maxf(from.z, to.z) + NEAR_MISS
+-	for node in _broadcast_candidates(tree, from, to, NEAR_MISS):
++	var player: = Player.current
++	if player and player.visible and not player.menu_actor and player_faction != skip_side:
++		var chest: = player.global_position + Vector3.UP
++		var gap: = chest.distance_to(Geometry3D.get_closest_point_to_segment(chest, from, to))
++		player.suppress(Suppression.bullet_amount(gap))
++	if not tree.has_group(Groups.ENEMIES):
++		return
++	for node in _broadcast_candidates(tree, from, to, Suppression.BULLET_REACH):
+ 		var soldier: = node as Soldier
+-		if not is_instance_valid(soldier) or not soldier.is_in_group(Groups.ENEMIES) or not soldier.on_field() or soldier._state == State.DEAD or soldier._state == State.FLEE or soldier.target:
++		if not is_instance_valid(soldier) or not soldier.is_in_group(Groups.ENEMIES) or not soldier.on_field() or soldier._state == State.DEAD or soldier.target:
+ 			continue
+ 		if soldier.faction == skip_side:
+ 			continue
+-		var head: = soldier._eye()
+-		if head.x < min_x or head.x > max_x or head.y < min_y or head.y > max_y or head.z < min_z or head.z > max_z:
++		var chest: = soldier.global_position + Vector3.UP
++		var gap: = chest.distance_to(Geometry3D.get_closest_point_to_segment(chest, from, to))
++		soldier.suppress(Suppression.bullet_amount(gap))
++		if soldier._state == State.FLEE:
+ 			continue
+-		if head.distance_squared_to(Geometry3D.get_closest_point_to_segment(head, from, to)) < miss_sq:
++		var head: = soldier._eye()
++		if head.distance_squared_to(Geometry3D.get_closest_point_to_segment(head, from, to)) < NEAR_MISS * NEAR_MISS:
+ 			soldier._near_miss(from, shooter)
+ 
+ 
+@@ -1347,6 +1370,7 @@
+ 	_broken = false
+ 	_next_grenade = 0.0
+ 	_next_squad_smoke = 0.0
++	_next_combat_smoke = 0.0
+ 	_next_enemy_grenade = 0.0
+ 	_next_flare.clear()
+ 	Illumination.new_battle()
+@@ -1533,7 +1557,9 @@
+ func _action() -> Vector2i:
+ 	if _state == State.DEAD:
+ 		return Vector2i(-1, SoldierLook.Action.THROW)
+-	if _pain_left > 0.0:
++	if _flash_left > 0.0:
++		return Vector2i(-1, SoldierLook.Action.THROW)
++	if _pain_left > 0.0 and _hit_fire_left <= 0.0:
+ 
+ 
+ 		return Vector2i(_flinch - 1 if _stance == Stance.STAND else -1, SoldierLook.Action.FLINCH)
+@@ -1541,7 +1567,7 @@
+ 		return Vector2i(0, SoldierLook.Action.THROW)
+ 	if _after_left > 0.0:
+ 		return Vector2i(_after_row, _after_action)
+-	if _flash_left > 0.0 or Vector2(velocity.x, velocity.z).length() > 0.1:
++	if Vector2(velocity.x, velocity.z).length() > 0.1:
+ 		return Vector2i(-1, SoldierLook.Action.THROW)
+ 	var frame: = int(_anim_time * SPECIAL_FPS) % 2
+ 	if _medic and _medic.treating:
+@@ -1621,6 +1647,7 @@
+ 	_kit = loadout if loadout else PRESETS[faction][gear]
+ 	if _kit != _items_kit:
+ 		_items_kit = _kit
++		_smoke_used = false
+ 		flares = hand_flares(faction, _kit)
+ 		demolition_charges = _kit.demolition_charges()
+ 		radio = _kit.items().any( func(item: ItemData) -> bool: return item.kind == ItemData.Kind.RADIO)
+@@ -1789,6 +1816,8 @@
+ 		FuelTank.burst(self, landed)
+ 		return
+ 	landed.play_blade(Battle.scene(get_tree()))
++	if landed.kind != HitInfo.Kind.BURN:
++		suppress(Suppression.HIT_PRESSURE)
+ 	var players: = guest_plays()
+ 	var gib_chance: = landed.gib_chance
+ 	if not players and landed.kind == HitInfo.Kind.ROUND and landed.source is Soldier and not landed.by_guest()\
+@@ -1851,15 +1880,21 @@
+ 	if source and alive(source) and hostile(source) and not _rushing():
+ 		_foe = source
+ 		_last_seen = source.global_position
++		if MovingFire.ENABLED:
++			_hit_fire_left = MovingFire.HIT_WINDOW
++			_moving_next = minf(_moving_next, BattlePace.now() + MovingFire.HIT_DELAY)
+ 		if duty:
+ 			duty.contact()
+ 		_call_out()
+ 	if _state != State.COMBAT:
+ 		if alive(_foe):
+ 			_engage()
++			_leave_fixed_post()
+ 		else:
+ 
+ 			_search(global_position, true)
++	elif _leave_fixed_post():
++		pass
+ 	elif can_retreat and vitals.health < FALL_BACK_HEALTH and not _fell_back and not stays_put and _seek_cover(true):
+ 		_fell_back = true
+ 	elif not stays_put and _try_squad_smoke():
+@@ -1872,7 +1907,7 @@
+ 	elif _rushing():
+ 
+ 		pass
+-	elif not _in_cover and _step != Step.COVER and not stays_put and randf() < 0.6 and _seek_cover(false):
++	elif not _in_cover and _step != Step.COVER and not stays_put and (randf() < 0.6 or suppression >= Suppression.TAKE_COVER) and _seek_cover(false):
+ 		pass
+ 	elif _step == Step.FIRE or _step == Step.AIM:
+ 
+@@ -1943,8 +1978,12 @@
+ 		return
+ 	if _state != State.DEAD:
+ 		Chatter.say(self, &"grenade_near")
+-	if _state == State.DEAD or _state == State.FLEE or stays_put or inert or randf() >= _ai().dodge_chance:
++	if _state == State.DEAD or _state == State.FLEE or inert or randf() >= _ai().dodge_chance:
+ 		return
++	if stays_put or (WindowDefense.ENABLED and not _left_post and _on_fixed_post()):
++		if not WindowDefense.ENABLED or _left_post or not _on_fixed_post() or _step in [Step.THROW, Step.FLARE, Step.CHARGE]:
++			return
++		_abandon_window_post()
+ 
+ 	surprised_until = 0.0
+ 	if _state != State.COMBAT and (thrower == null or hostile(thrower)):
+@@ -2273,6 +2312,53 @@
+ 
+ 
+ 
++func _on_fixed_post() -> bool:
++	if squad != null or _nest_gunner or fixed_line != null or tripod != null:
++		return false
++	if duty != null and not (duty.guarding() and duty.generated_defense):
++		return false
++	if not (holds_position or stays_put):
++		return false
++	if stays_put:
++		return true
++	return Cover.under_roof(get_world_3d().direct_space_state, global_position)
++
++
++func _abandon_window_post() -> void :
++	stays_put = false
++	holds_position = false
++	if duty and duty.guarding() and duty.generated_defense:
++		duty = null
++	_left_post = true
++	_hold_new_cover = true
++
++
++func _leave_fixed_post() -> bool:
++	if not WindowDefense.ENABLED or _left_post or inert or _state != State.COMBAT:
++		return false
++	if not _on_fixed_post() or _step in [Step.COVER, Step.THROW, Step.FLARE, Step.CHARGE]:
++		return false
++	var now: = BattlePace.now()
++	if now < _post_retry_next:
++		return false
++	_post_retry_next = now + WindowDefense.COVER_RETRY
++	var was_stays: = stays_put
++	var old_duty: = duty
++	var post: = global_position
++	stays_put = false
++	if duty and duty.guarding() and duty.generated_defense:
++		duty = null
++	var allowed: = func(at: Vector3) -> bool:
++		return _flat_distance_between(at, post) <= WindowDefense.COVER_RADIUS and _permits_goal(at)
++	var found: = _seek_cover(false, Vector3.INF, allowed) or _seek_cover(true, Vector3.INF, allowed)
++	if not found:
++		stays_put = was_stays
++		duty = old_duty
++		return false
++	_abandon_window_post()
++	return true
++
++
+ func _abandon_post() -> void :
+ 	stays_put = false
+ 	holds_position = false
+@@ -2480,6 +2566,17 @@
+ 	_in_cover = false
+ 	_edge = Vector3.INF
+ 	surprised_until = 0.0
++	suppression = 0.0
++	_suppress_cover_next = 0.0
++	_field_flank_wait = 0.0
++	_field_flank_next = 0.0
++	_advance_next = 0.0
++	_moving_next = 0.0
++	_hit_fire_left = 0.0
++	_ally_cover_left = 0.0
++	_left_post = false
++	_hold_new_cover = false
++	_post_retry_next = 0.0
+ 	_foe = null
+ 	_sees_foe = false
+ 	_path_goal = Vector3.INF
+@@ -2573,6 +2670,7 @@
+ 		fixed_line.cancel()
+ 	_state = State.COMBAT
+ 	_cover_due = false
++	_ally_cover_left = AllyCombat.COVER_RETRY
+ 	_learn_contact(_last_seen)
+ 	_lost_for = 0.0
+ 	_suppress_left = SUPPRESS_SECONDS
+@@ -2742,6 +2840,15 @@
+ 
+ 
+ 
++func suppress(amount: float) -> void :
++	if amount <= 0.0 or not on_field() or _state == State.DEAD or inert:
++		return
++	suppression = Suppression.add(suppression, amount)
++	if WindowDefense.ENABLED and suppression >= WindowDefense.LEAVE_SUPPRESSION and _state == State.COMBAT:
++		_leave_fixed_post()
++	_react_to_suppression()
++
++
+ func _near_miss(from: Vector3, shooter: Node3D) -> void :
+ 	if not on_field() or _state == State.DEAD or _state == State.FLEE or inert or surprised():
+ 		return
+@@ -2756,6 +2863,24 @@
+ 		_duck(randf_range(0.8, 1.6))
+ 
+ 
++func _react_to_suppression() -> void :
++	if not ducks_under_fire or _state != State.COMBAT or suppression < Suppression.TAKE_COVER or _rushing():
++		return
++	if _step in [Step.COVER, Step.FLANK, Step.CHASE, Step.CHARGE, Step.CLOSE, Step.THROW, Step.FLARE, Step.DUCK]:
++		return
++	if _in_cover:
++		if suppression >= Suppression.PINNED and _stance != Stance.DUCK:
++			_duck(randf_range(0.8, 1.4))
++		return
++	if stays_put or _holding_place():
++		return
++	var now: = BattlePace.now()
++	if now < _suppress_cover_next:
++		return
++	_suppress_cover_next = now + 1.0
++	_seek_cover(false)
++
++
+ 
+ 
+ 
+@@ -2800,6 +2925,8 @@
+ 
+ func _begin(step: Step, seconds: float) -> void :
+ 	_waiting_to_flank = false
++	if step != Step.COVER:
++		_hold_new_cover = false
+ 	if step not in [Step.COVER, Step.DUCK]:
+ 		_fleeing_grenade = 0
+ 	if step != Step.REPOSITION:
+@@ -3124,6 +3251,7 @@
+ 	if puppet:
+ 		_puppet_step(delta)
+ 		return
++	suppression = Suppression.decay(suppression, delta)
+ 	if _footing.lost(self, delta):
+ 		_fall_out()
+ 		return
+@@ -3511,7 +3639,15 @@
+ 
+ 
+ func _smoke() -> GrenadeData:
+-	if is_enemy() or loadout == null:
++	if _kit == null:
++		return null
++	if loadout == null:
++		if _smoke_used:
++			return null
++		for pouch in _kit.pouches:
++			var carried: = pouch.grenade
++			if carried and carried.effect == GrenadeData.Effect.SMOKE:
++				return carried
+ 		return null
+ 	for index in _kit.pouches.size():
+ 		var carried: = _kit.pouches[index].grenade
+@@ -3520,9 +3656,71 @@
+ 	return null
+ 
+ 
++func _should_screen() -> bool:
++	if _holding():
++		return suppression >= Suppression.SMOKE_LEVEL
++	if suppression >= Suppression.SMOKE_LEVEL:
++		return true
++	if vitals.health < FALL_BACK_HEALTH and not _in_cover:
++		return true
++	return _pressing() and not _in_cover
++
++
++func _smoke_landing(threat: Vector3) -> Vector3:
++	var toward: = (threat - global_position) * Vector3(1.0, 0.0, 1.0)
++	var distance: = toward.length()
++	if distance < 0.01:
++		return Vector3.INF
++	var reach: = minf(SMOKE_SCREEN, distance - 2.0)
++	if reach < 1.5:
++		return Vector3.INF
++	var landing: = global_position + toward / distance * reach
++	var hit: = get_world_3d().direct_space_state.intersect_ray(
++		PhysicsRayQueryParameters3D.create(landing + Vector3.UP * 1.5, landing - Vector3.UP * 3.0, Cover.MASK, [get_rid()]))
++	if not hit.is_empty():
++		landing = hit["position"]
++	return landing
++
++
++func _try_combat_smoke() -> bool:
++	if not hand_grenades_allowed or inert or _state != State.COMBAT or _rushing():
++		return false
++	if squad and (not squad.may_fire() or squad.mode == Squad.Mode.HOLD_FIRE):
++		return false
++	if not _should_screen():
++		return false
++	var carried: = _smoke()
++	if carried == null:
++		return false
++	var now: = BattlePace.now()
++	if now < _next_combat_smoke:
++		return false
++	var threat: = _threat_to(self)
++	if not threat.is_finite():
++		return false
++	var distance: = _flat_distance(threat)
++	if distance < SMOKE_MIN or distance > GRENADE_MAX:
++		return false
++	if SmokeCloud.obscures(get_tree(), _eye(), threat + Vector3.UP):
++		return false
++	var landing: = _smoke_landing(threat)
++	if not landing.is_finite():
++		return false
++	var lob: = _clear_lob(_hand(), landing, carried)
++	if lob == Vector3.ZERO:
++		return false
++	_throw_grenade = carried
++	_throw_landing = landing
++	_throw_velocity = lob
++	_release_slot()
++	_set_stance(Stance.STAND)
++	_begin(Step.THROW, THROW_WINDUP)
++	_next_combat_smoke = now + COMBAT_SMOKE_INTERVAL
++	return true
++
+ 
+ func _may_release_grenade(carried: GrenadeData) -> bool:
+-	return carried != null and (carried.effect != GrenadeData.Effect.SMOKE or not is_enemy())
++	return carried != null
+ 
+ 
+ 
+@@ -3790,6 +3988,7 @@
+ 	if alive(forced_target) or is_instance_valid(scene_partner):
+ 		return
+ 	_follow_speed = 0.0
++	_ally_cover_left = AllyCombat.COVER_RETRY
+ 	if _rush.left > 0.0:
+ 		_begin(Step.AIM, aim_time)
+ 	_rush.cancel()
+@@ -4065,6 +4264,9 @@
+ 
+ 
+ 		return _flat_distance(squad.goal_for(self)) > ESCORT_LEASH
++	if AllyCombat.ENABLED and _following_player() and _in_fight() and not squad._player.dead\
++	and not squad._player.scripted and AllyCombat.beyond_leash(squad._player.global_position, global_position):
++		return true
+ 	if squad.mode == Squad.Mode.OFFENSIVE:
+ 		var out: = _flat_distance(squad.goal_for(self))
+ 		return out > SQUAD_OFFENSIVE_LIMIT or (out > SQUAD_OFFENSIVE_LEASH and not _in_fight())
+@@ -4256,6 +4458,9 @@
+ 
+ 		return (at - squad._player.global_position).dot(squad._follow_facing) <= 0.0\
+ 		and _flat_distance_between(at, squad.goal_for(self)) <= SQUAD_COVER_REACH
++	if AllyCombat.ENABLED and _following_player() and not squad._player.scripted\
++	and not AllyCombat.can_cover_from(squad._player.global_position, at):
++		return false
+ 	var place: = squad.goal_for(self)
+ 	var reach: = SQUAD_COVER_REACH
+ 	if squad.mode == Squad.Mode.OFFENSIVE and not _held():
+@@ -4265,6 +4470,44 @@
+ 
+ 
+ 
++func _ally_cover_check() -> bool:
++	if not AllyCombat.ENABLED or not _squad_cover() or not _following_player():
++		return false
++	if _state != State.COMBAT or not _sees_foe or not alive(_foe) or _rushing():
++		return false
++	if _shaken or _burning or _fleeing_grenade != 0 or _giving_way:
++		return false
++	if stays_put or holds_position or _holding_place():
++		return false
++	if _gun == null or _gun.is_melee() or _gun.is_stream():
++		return false
++	if _step in [Step.COVER, Step.STEP_OUT, Step.CHASE, Step.FLANK, Step.STRAFE, Step.REPOSITION, Step.CLOSE, Step.CHARGE, Step.THROW, Step.FLARE, Step.DUCK]:
++		return false
++	if squad._player.dead or squad._player.scripted:
++		return false
++	if _in_cover and AllyCombat.can_cover_from(squad._player.global_position, global_position):
++		return false
++	return _seek_cover(false)
++
++
++func _choose_ally_stance() -> void :
++	if not AllyCombat.ENABLED or not _squad_cover() or not _following_player():
++		return
++	if _state != State.COMBAT or not _sees_foe or not alive(_foe) or _rushing():
++		return
++	if _in_cover or stays_put or holds_position or _holding_place() or _giving_way:
++		return
++	if _stance == Stance.DUCK:
++		return
++	if _step in [Step.COVER, Step.STEP_OUT, Step.DUCK, Step.CHASE, Step.FLANK, Step.STRAFE, Step.REPOSITION, Step.CLOSE, Step.CHARGE, Step.THROW, Step.FLARE]:
++		return
++	var distance: = _flat_distance(_foe.global_position)
++	if AllyCombat.wants_kneel(distance):
++		_set_stance(Stance.KNEEL)
++	elif AllyCombat.wants_stand(distance):
++		_set_stance(Stance.STAND)
++
++
+ func _stuck_on_cover(delta: float, toward: Vector3) -> bool:
+ 	if not holds_position:
+ 		return false
+@@ -4610,6 +4853,16 @@
+ 	_reposition_left -= delta
+ 	_reseek_left -= delta
+ 	_opening_reseek_left -= delta
++	_ally_cover_left -= delta
++	if _ally_cover_left <= 0.0:
++		_ally_cover_left = AllyCombat.COVER_RETRY
++		_ally_cover_check()
++	_choose_ally_stance()
++	if _sees_foe and _foe_in_cover():
++		_field_flank_wait += delta
++	else:
++		_field_flank_wait = 0.0
++
+ 
+ 	if _cover_due and (_step != Step.AIM or _in_cover):
+ 		_cover_due = false
+@@ -4649,12 +4902,15 @@
+ 			return Vector3.ZERO
+ 		Step.DUCK:
+ 			_turn_toward(_last_seen, delta)
+-
+ 			if _step_left <= 0.0 and not magazine.reloading:
+-				_rise()
++				if ducks_under_fire and suppression >= Suppression.PINNED and not _giving_way:
++					_step_left = randf_range(0.3, 0.6)
++				else:
++					_rise()
+ 			return Vector3.ZERO
+ 		Step.STRAFE:
+ 			_turn_toward(_last_seen, delta)
++			_try_moving_shot()
+ 
+ 			if _step_left <= 0.0 or is_on_wall() or not _keeps_footing(_strafe):
+ 				_begin(Step.AIM, _aim_seconds(randf_range(0.5, 0.9)))
+@@ -4865,7 +5121,9 @@
+ 
+ func _end_burst() -> void :
+ 	_release_slot()
+-	if squad and (_try_squad_smoke() or _try_grenade()):
++	if _try_combat_smoke():
++		return
++	if (squad and _try_squad_smoke()) or _try_grenade():
+ 		return
+ 	if _try_bottle():
+ 		return
+@@ -4877,12 +5135,19 @@
+ 		return
+ 	if _pressing() and _in_cover and not magazine.empty and _flat_distance(_last_seen) > _push_range()\
+ 	and not _holding() and _rush.support_left <= 0.0 and not _firing_from_window():
+-
+-
+-		if _bound():
+-			return
+-		if squad == null:
++		if squad == null and FieldAdvance.ENABLED:
++			if not _may_leave_cover():
++				_kneel_to_fire()
++				_begin(Step.PAUSE, randf_range(0.5, 0.9))
++				return
++			if _bound():
++				return
+ 			_leave_cover()
++		else:
++			if _bound():
++				return
++			if squad == null:
++				_leave_cover()
+ 	if _in_cover and (ducks_under_fire or magazine.empty):
+ 		_duck(randf_range(0.3, 0.7) if _pressing() else randf_range(0.6, 1.8))
+ 	elif _in_cover:
+@@ -4900,12 +5165,16 @@
+ 
+ 
+ func _between_bursts() -> void :
+-	if squad and (_try_squad_smoke() or _try_grenade()):
++	if _try_combat_smoke():
++		return
++	if (squad and _try_squad_smoke()) or _try_grenade():
+ 		return
+ 	if _try_bottle():
+ 		return
+ 	if squad and not stays_put and _seek_cover(false):
+ 		return
++	if _try_field_flank():
++		return
+ 	if holds_position or stays_put or _holding() or _rush.support_left > 0.0 or _squad_support()\
+ 	or (squad and squad.mode != Squad.Mode.OFFENSIVE):
+ 		_begin(Step.AIM, _aim_seconds(randf_range(0.6, 1.1)))
+@@ -4914,13 +5183,21 @@
+ 		return
+ 	var roll: = randf()
+ 	if _pressing():
+-		if _bound():
++		if squad == null and FieldAdvance.ENABLED and _in_cover:
++			if not _may_leave_cover():
++				_begin(Step.AIM, _aim_seconds(randf_range(0.6, 1.1)) + FieldAdvance.COVER_AIM_EXTRA)
++				_kneel_to_fire()
++				return
++			if _bound():
++				return
++			_leave_cover()
++		elif _bound():
+ 			return
+ 		if squad:
+ 			_begin(Step.AIM, _aim_seconds(randf_range(0.5, 0.8)))
+ 			_kneel_to_fire()
+ 			return
+-		if squad == null and roll < 0.15 and _seek_cover(false):
++		if squad == null and roll < FieldAdvance.open_cover_chance() and _seek_cover(false):
+ 			return
+ 		if roll < 0.9:
+ 			var forward: = ((_last_seen - global_position) * Vector3(1, 0, 1)).normalized()
+@@ -4975,6 +5252,8 @@
+ 	_try_fire_mission(_last_seen)
+ 	if _try_flare(_last_seen):
+ 		return
++	if _try_combat_smoke():
++		return
+ 	if squad and _try_grenade():
+ 		return
+ 	if stays_put:
+@@ -5234,11 +5513,12 @@
+ 		_begin(Step.AIM, _aim_seconds(1.0))
+ 		return
+ 	var carried_grenade: = _throw_grenade if _throw_grenade else grenade()
+-	_throw_grenade = null
+ 	if not _may_release_grenade(carried_grenade) or (squad and squad.mode == Squad.Mode.HOLD_FIRE\
+ 	and carried_grenade.effect != GrenadeData.Effect.SMOKE):
++		_throw_grenade = null
+ 		_begin(Step.AIM, _aim_seconds(1.0))
+ 		return
++	_throw_grenade = null
+ 
+ 	if not side_clear_of(get_tree(), faction, _throw_landing, carried_grenade.danger_radius()):
+ 		_begin(Step.AIM, _aim_seconds(1.0))
+@@ -5265,6 +5545,8 @@
+ 					break
+ 		_threw = grenade() == null
+ 	else:
++		if carried_grenade.effect == GrenadeData.Effect.SMOKE:
++			_smoke_used = true
+ 		_threw = true
+ 	if _in_cover:
+ 		_duck(randf_range(1.0, 2.0))
+@@ -5519,9 +5801,49 @@
+ 
+ 
+ 
++func _may_leave_cover() -> bool:
++	if not FieldAdvance.ENABLED:
++		return true
++	var now: = BattlePace.now()
++	if now < _advance_next:
++		return false
++	_advance_next = now + FieldAdvance.hold_seconds()
++	return FieldAdvance.wants_advance_from_cover()
++
++
++func _try_moving_shot() -> void :
++	if not MovingFire.ENABLED or _state != State.COMBAT or not _sees_foe or not alive(_foe):
++		return
++	if _gun == null or _gun.is_melee() or _gun.is_stream() or _launcher_only():
++		return
++	if _nest_gunner or _mounted or tripod or _stance == Stance.DUCK:
++		return
++	if magazine.reloading or magazine.empty or _rushing() or _fleeing_grenade != 0:
++		return
++	var now: = BattlePace.now()
++	if now < _moving_next:
++		return
++	var at: = _acquired_point(_foe)
++	if not at.is_finite() or _out_of_reach(1.0, at) or not _lays_on(at):
++		return
++	if _friend_in_line(at) != null:
++		return
++	_moving_next = now + randf_range(MovingFire.INTERVAL.x, MovingFire.INTERVAL.y)
++	var to_foe: = at - global_position
++	to_foe.y = 0.0
++	if to_foe.length_squared() > 0.0001:
++		rotation.y = atan2( - to_foe.x, - to_foe.z)
++	_shoot(at, MovingFire.spread_scale(_flat_distance(at)), false)
++	if _flash_left > 0.0:
++		_flash_left = maxf(_flash_left, MovingFire.SHOW)
++
++
+ func _bound() -> bool:
+ 	var brief: = BattleBrief.current
+-	if squad == null and (brief == null or brief.mode == BattleBrief.Mode.DEATHMATCH):
++	if squad == null and brief == null:
++		return false
++	if squad == null and brief.mode == BattleBrief.Mode.DEATHMATCH\
++	and ( not FieldAdvance.ENABLED or not FieldAdvance.DEATHMATCH_BOUND or not FieldAdvance.wants_bound()):
+ 		return false
+ 	if squad and ( not squad.may_advance(self) or squad.covers(self)):
+ 		return false
+@@ -5562,6 +5884,9 @@
+ 	var arrived: = COVER_ARRIVED if squad or _edge.is_finite() or _window_cover else 0.5
+ 	if _reached(_cover_spot, arrived):
+ 		_in_cover = true
++		if _hold_new_cover:
++			_hold_new_cover = false
++			holds_position = true
+ 		_get_down(_duck_for if _duck_for > 0.0 else randf_range(0.3, 0.8))
+ 		_duck_for = 0.0
+ 		return Vector3.ZERO
+@@ -5575,6 +5900,34 @@
+ 	return _move_to(_cover_spot, combat_speed, delta)
+ 
+ 
++func _foe_in_cover() -> bool:
++	if not alive(_foe):
++		return false
++	return Cover.protects(get_world_3d().direct_space_state, _foe.global_position, global_position)
++
++
++func _try_field_flank() -> bool:
++	if not _sees_foe or not alive(_foe) or _rushing() or _shaken or _rejoining or _flanked:
++		return false
++	if _holding() or holds_position or stays_put or _holding_place():
++		return false
++	if vitals.health < FALL_BACK_HEALTH or _gun == null or _gun.is_melee() or _gun.is_stream():
++		return false
++	if squad and (not squad.may_advance(self) or squad.covers(self)):
++		return false
++	if _field_flank_wait < FIELD_FLANK_DELAY or BattlePace.now() < _field_flank_next or not _foe_in_cover():
++		return false
++	var now: = BattlePace.now()
++	var share: = _ai().flankers
++	if _pressing() or suppression >= Suppression.TAKE_COVER:
++		share = maxf(0.55, share + Suppression.FLANK_SHARE_BONUS)
++	_field_flank_wait = 0.0
++	_field_flank_next = now + FIELD_FLANK_COOLDOWN
++	if _flank_roll >= share:
++		return false
++	return _go_flank()
++
++
+ func _go_flank() -> bool:
+ 	var spot: = Cover.flank_spot(get_world_3d().direct_space_state, get_world_3d().navigation_map, 
+ 		global_position, _last_seen, _taken_spots(), faction, _permits_goal)
+@@ -5794,6 +6147,7 @@
+ 
+ 
+ func _move_to(target: Vector3, speed: float, delta: float) -> Vector3:
++	_try_moving_shot()
+ 	_dismount()
+ 
+ 
+@@ -6193,7 +6547,7 @@
+ 
+ 
+ func _base_spread() -> float:
+-	return spread_degrees * (Weapon.BIPOD_STEADINESS if _mounted and not _nest_gunner else 1.0)
++	return spread_degrees * (Weapon.BIPOD_STEADINESS if _mounted and not _nest_gunner else 1.0) * Suppression.spread_multiplier(suppression)
+ 
+ 
+ 
+@@ -6315,7 +6669,7 @@
+ 
+ 
+ 
+-func _shoot(at: = Vector3.INF) -> float:
++func _shoot(at: = Vector3.INF, spread_scale: = 1.0, wide_if_no_slot: = true) -> float:
+ 	_flash_left = FLASH_TIME
+ 	if _blade() and (_gun.is_melee() or _step == Step.CHARGE):
+ 		_swing(_blade())
+@@ -6328,8 +6682,10 @@
+ 	var tube: = _tube() if launching and not _launcher_only() else gun
+ 	var ai: = _ai()
+ 	var spread: = _base_spread() * ai.spread * _morale_scale() * lerpf(GRACE_SPREAD, 1.0, clampf(_tracked_for / ai.warm_up, 0.0, 1.0))
+-	if not _has_slot:
++	spread *= spread_scale
++	if wide_if_no_slot and not _has_slot:
+ 		spread *= WIDE_SPREAD
++	spread += Suppression.bloom_degrees(suppression)
+ 	var foe_velocity: = (_foe as CharacterBody3D).velocity if _sees_foe else Vector3.ZERO
+ 	if Vector2(foe_velocity.x, foe_velocity.z).length() > 3.5:
+ 		spread *= RUNNING_TARGET_SPREAD
+@@ -6789,13 +7145,13 @@
+ 
+ func pose() -> int:
+ 	var low: = _stance != Stance.STAND
+-	if _pain_left > 0.0 and not low:
++	if _flash_left > 0.0:
++		return KNEEL_FIRE_ROW if low else FIRE_ROW
++	if _pain_left > 0.0 and not low and _hit_fire_left <= 0.0:
+ 		return PAIN_ROW
+ 	if _pour_left > 0.0 and _gun != null and _gun.is_stream():
+ 
+ 		return KNEEL_AIM_ROW if low else AIM_ROW
+-	if _flash_left > 0.0:
+-		return KNEEL_FIRE_ROW if low else FIRE_ROW
+ 	if Vector2(velocity.x, velocity.z).length() > 0.1:
+ 		return WALKS
+ 	if magazine.reloading:
+@@ -6820,6 +7176,7 @@
+ 	_glide.draw()
+ 	_anim_time += delta
+ 	_pain_left -= delta
++	_hit_fire_left = maxf(0.0, _hit_fire_left - delta)
+ 	_flash_left -= delta
+ 	_after_left -= delta
+ 	_radio_left -= delta
+--- a/src/battle/player/player.gd
++++ b/src/battle/player/player.gd
+@@ -177,6 +177,9 @@
+ var aim_amount: = 0.0
+ 
+ 
++var suppression: = 0.0
++
++
+ var zoom_fov: = 0.0
+ 
+ var _shake: = 0.0
+@@ -218,6 +221,7 @@
+ 
+ 
+ func _ready() -> void :
++	suppression = 0.0
+ 	_medic = MedicCare.new(self)
+ 	demolition_charges = loadout.demolition_charges()
+ 	_bridge_interaction = BridgeInteraction.new()
+@@ -274,11 +278,23 @@
+ 	if hit.kind == HitInfo.Kind.ROUND:
+ 		BulletSounds.player_hit(get_tree(), hit.position)
+ 	hit.play_blade(Battle.scene(get_tree()))
++	if hit.kind != HitInfo.Kind.BURN:
++		suppress(Suppression.HIT_PRESSURE)
+ 	_take(hit, headshot)
+ 
+ 
+ 
+ 
++func suppress(amount: float) -> void :
++	if menu_actor or dead or scripted or vitals.opening_protected:
++		return
++	suppression = Suppression.add(suppression, amount)
++
++
++func suppression_spread() -> float:
++	return Suppression.spread_multiplier(suppression)
++
++
+ func _take(hit: HitInfo, headshot: bool) -> void :
+ 	var amount: = maxi(hit.amount, 0)
+ 	if amount > 0 and _bridge_interaction != null:
+@@ -329,6 +345,7 @@
+ 
+ 
+ func _on_revived() -> void :
++	suppression = 0.0
+ 	velocity = Vector3.ZERO
+ 	camera.rotation.z = 0.0
+ 	mounted = false
+@@ -837,6 +854,7 @@
+ 	_step_from = global_position
+ 	_step_eye_from = _head.global_position
+ 	heading = Vector3.ZERO
++	suppression = Suppression.decay(suppression, delta)
+ 	if menu_actor:
+ 		return
+ 	_step_pad_holds(delta)
+--- a/src/battle/player/weapon.gd
++++ b/src/battle/player/weapon.gd
+@@ -1079,7 +1079,7 @@
+ 
+ 
+ 	var steady: = _steadiness()
+-	var offset: = _pattern_at(_spray) * steady + _scatter(_move_spread() * steady)
++	var offset: = _pattern_at(_spray) * steady + _scatter(_move_spread() * steady + Suppression.bloom_degrees(player.suppression))
+ 	_climb += (_pattern_at(_spray + 1.0) - _pattern_at(_spray)) * steady * data.view_kick
+ 	_spray += 1.0
+ 	_since_shot = 0.0
+@@ -1593,7 +1593,7 @@
+ 
+ 
+ func _bloom_degrees() -> float:
+-	return (_move_spread() + _pattern_at(_spray).length()) * _steadiness()
++	return (_move_spread() + _pattern_at(_spray).length()) * _steadiness() + Suppression.bloom_degrees(player.suppression)
+ 
+ 
+ 
+@@ -1608,8 +1608,7 @@
+ 	var stance: = STANCE_STEADINESS[player.stance]
+ 	if (data.bipod and (player.stance == Player.Stance.PRONE or player.mounted)) or (_manned != null and data == _manned):
+ 		stance = BIPOD_STEADINESS
+-	return stance * lerpf(1.0, AIMED_STEADINESS, player.aim_amount)
+-
++	return stance * lerpf(1.0, AIMED_STEADINESS, player.aim_amount) * player.suppression_spread()
+ 
+ 
+ func _move_spread() -> float:
+--- a/src/battle/props/spawn_zone.gd
++++ b/src/battle/props/spawn_zone.gd
+@@ -48,6 +48,10 @@
+ const CLAIM_REACH: = 50.0
+ 
+ const ON_COVER: = 0.65
++# Share of a dug-in spawn that should start behind cover when the zone builds
++# its own fortifications. Raising ON_COVER instead would stop extra men from
++# advancing or flanking.
++const SPAWN_COVER: = 1.0
+ 
+ const GEAR_MIX: Array[float] = [0.6, 0.3, 0.1]
+ 
+@@ -191,9 +195,9 @@
+ 	for hole in holes:
+ 		spots.append_array(hole.firing_points())
+ 	var generated_count: = cover if dug_in and not hand_placed else 0
+-	if layout and generated_count > 0 and team == Team.ENEMY:
+-		var wanted_rifles: = maxi(0, ceili(count * ON_COVER) - gunner_spots.size() - manned.size())
+-		generated_count = maxi(generated_count, ceili(wanted_rifles / 2.0))
++	var seated_wanted: = maxi(0, ceili(count * SPAWN_COVER) - gunner_spots.size() - manned.size())
++	if layout and generated_count > 0:
++		generated_count = maxi(generated_count, ceili(seated_wanted / 2.0))
+ 
+ 	var spread: RefCounted = null
+ 	if not layout and generated_count > 0:
+@@ -240,7 +244,8 @@
+ 		spots.append_array(wall.cover_points())
+ 	var deployment: = DEPLOYMENT.new(battle, self, count)
+ 	deployment.taken.append_array(gunner_spots.map( func(at: Transform3D) -> Vector3: return at.origin))
+-	var wanted: = maxi(0, ceili(count * ON_COVER) - gunner_spots.size())
++	var wanted: = maxi(0, ceili(count * SPAWN_COVER) - gunner_spots.size())
++	var hold_posts: = maxi(0, ceili(count * ON_COVER) - gunner_spots.size())
+ 	var posts: = deployment.cover_posts(manned, wanted)
+ 	posts.append_array(deployment.cover_posts(spots, wanted - posts.size()))
+ 	var brief: = BattleBrief.current
+@@ -252,6 +257,7 @@
+ 		deployment.prepare(works)
+ 
+ 	var men: Array[Soldier] = []
++	var posted: = 0
+ 	for i in count:
+ 		var soldier: Soldier
+ 		if i < gunner_spots.size():
+@@ -259,7 +265,9 @@
+ 		elif not posts.is_empty():
+ 			var post: Transform3D = posts.pop_front()
+ 			soldier = spawn(battle, post)
+-			soldier.holds_position = true
++			if posted < hold_posts:
++				soldier.holds_position = true
++				posted += 1
+ 			if not _defense_posts.is_empty():
+ 				SoldierDuty.assign_defense(soldier, post)
+ 		else:
+--- a/src/battle/weapons/blast.gd
++++ b/src/battle/weapons/blast.gd
+@@ -21,6 +21,7 @@
+ 	var from: Node3D = instigator if is_instance_valid(instigator) else null
+ 	var hits: = 0
+ 	if damage_enabled:
++		Suppression.blast(tree, center, kill_radius, hurt_radius)
+ 
+ 
+ 		for node in tree.get_nodes_in_group(HitInfo.GROUP):
