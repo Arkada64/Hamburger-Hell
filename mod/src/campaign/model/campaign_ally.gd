@@ -7,4 +7,5 @@ class_name CampaignAlly extends Resource
 @export var name: = ""
 @export var strength: = 0
 @export var target: = -1
+@export var hold: = false
 @export var last_result: = ""

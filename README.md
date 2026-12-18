@@ -136,12 +136,26 @@ Each campaign gets 1 to 4 allied task forces on the player's side, scaled by map
 - The ally panel sits mostly over the bottom sea so it does not cover province centers.
 - Set `ENABLED = false` in `ally_faction.gd` to turn allied task forces off.
 
-### 12. Co-op guest ally slot
+### 12. Co-op guest ally slot and full control
 
 - In a co-op campaign, a guest can open the ally panel and press TAKE COMMAND on an unclaimed ally. The host accepts the claim and shares it in the room rules.
 - An ally can have only one guest owner. The owner cannot claim a second ally.
-- A guest-owned ally gets a small 15% attack bonus on host turns and shows as commanded by that player. This is a command claim, not full guest control of the ally's army yet.
+- A guest-owned ally is fully commanded by that guest. CHANGE ORDER cycles through legal enemy provinces and HOLD. The ally only attacks the ordered target on its turn and has no automatic target. After an attack the order clears so the guest picks the next one.
+- The owner's order is sent to the host as an ally order message. The host checks that the sender owns that ally and that the target is a legal enemy province next to player ground (or a coastal province if the player holds no ground).
 - Leaving the room clears the guest's claim.
+
+### 13. Wounded in action
+
+- When a player or squad ally dies in a campaign battle, a background roll can turn a bullet death into a wound. The roll is 25% by default.
+- Headshots, gibs, explosions, blades, and burns do not roll. Those deaths stay dead.
+- A wounded soldier only survives if the battle is won. A lost battle still removes him as dead.
+- A survivor goes into standby for 1d6 missions. He cannot join the squad while on standby and his tile shows the remaining missions in its tooltip.
+- A wounded survivor loses one morale level.
+- The player death overlay says WOUNDED IN ACTION instead of KILLED IN ACTION when the player's roll passes.
+- The after action report shows WIA instead of KIA on the soldier tile for a wounded ally.
+- Wounded soldiers are not counted as dead for support, newspapers, war records, or the DEAD tally.
+- Standby counts down by one each completed campaign battle or side mission.
+- Set `ENABLED = false` in `wounded_in_action.gd` to turn this feature off.
 
 ## Tuning
 
@@ -158,7 +172,8 @@ Most tuning is in small files with named constants:
 | `src/campaign/maps/layout_generator.gd` | Generated map shape, sea sides, inlets, lakes, channels, center spacing, border warp, painting style, and snapshot pinning. |
 | `src/campaign/maps/location_catalog.gd` | Extra Vietnam-inspired locations, region and faction home, and selectable province counts. |
 | `src/campaign/maps/faction_starts.gd` | Seeded starting ownership by player faction, fixed start provinces, faction homes, and start size ranges. |
-| `src/campaign/rules/ally_faction.gd` | Ally count, recruitment, attack margin, support bonus, guest command bonus, and target picking. |
+| `src/campaign/rules/ally_faction.gd` | Ally count, recruitment, attack margin, support bonus, guest target orders, and target picking. |
+| `src/campaign/rules/wounded_in_action.gd` | Wounded roll chance, eligible death causes, standby mission range, and standby countdown. |
 | `src/battle/props/spawn_zone.gd` | `SPAWN_COVER` (how many men get cover posts) and `ON_COVER` (how many hold posts). |
 
 Each feature has an `ENABLED` switch where it has its own tuning file. Set it to `false` to turn that feature off.
@@ -196,7 +211,8 @@ Main modified constants:
 | `layout_generator.gd` | `LAKE_COUNT` / `LAKE_RADIUS` / `CHANNEL_CHANCE` | 0 to 3 / 14 to 42 px / 0.45 |
 | `location_catalog.gd` | `PROVINCE_COUNTS` / `MIN_PROVINCES` / `MAX_PROVINCES` | [12, 20, 28, 36] / 12 / 36 |
 | `ally_faction.gd` | `PER_PROVINCES` / `MIN_ALLIES` / `MAX_ALLIES` | 9.0 / 1 / 4 |
-| `ally_faction.gd` | `RECRUIT_PER_TURN` / `ATTACK_MARGIN` / `SUPPORT_BONUS` / `GUEST_BONUS` | 5 / 1.35 / 0.35 / 0.15 |
+| `ally_faction.gd` | `RECRUIT_PER_TURN` / `ATTACK_MARGIN` / `SUPPORT_BONUS` | 5 / 1.35 / 0.35 |
+| `wounded_in_action.gd` | `CHANCE` / `STANDBY_MIN` / `STANDBY_MAX` | 0.25 / 1 / 6 |
 | `layout_generator.gd` | `COAST_WAVE` / `COAST_NOISE` | 12 px / 8 px |
 | `layout_generator.gd` | `CENTER_WATER_MARGIN` / `CENTER_EDGE_MARGIN` / `CENTER_CANDIDATES` | 16 px / 18 px / 64 |
 | `layout_generator.gd` | `BORDER_WARP` / `BORDER_WARP_MIN` / `GENERATION_ATTEMPTS` | 7 px / 3 px / 12 |
@@ -217,26 +233,40 @@ Main modified constants:
 - `mod/src/campaign/maps/faction_starts.gd`: new.
 - `mod/src/campaign/model/campaign_ally.gd`: new.
 - `mod/src/campaign/rules/ally_faction.gd`: new.
+- `mod/src/campaign/rules/wounded_in_action.gd`: new.
 - `mod/src/render/province_overlay.gdshader`: updated so the overlay supports up to 40 provinces.
 
 The patch edits these base scripts:
 
+- `src/battle/battle.gd`
 - `src/battle/enemies/soldier.gd`
+- `src/battle/hud/damage_overlay.gd`
 - `src/battle/player/player.gd`
 - `src/battle/player/weapon.gd`
 - `src/battle/props/spawn_zone.gd`
 - `src/battle/weapons/blast.gd`
+- `src/campaign/bridge/battle_result.gd`
+- `src/campaign/bridge/war_report.gd`
 - `src/campaign/maps/granovia.gd`
+- `src/campaign/missions/side_missions.gd`
+- `src/campaign/model/army.gd`
 - `src/campaign/model/campaign.gd`
+- `src/campaign/model/man.gd`
 - `src/campaign/model/province.gd`
+- `src/campaign/rules/aftermath.gd`
+- `src/campaign/rules/morale.gd`
+- `src/campaign/rules/squad_pick.gd`
 - `src/campaign/rules/turn_runner.gd`
 - `src/campaign/ui/campaign_map.gd`
 - `src/campaign/ui/campaign_start.gd`
 - `src/campaign/ui/map_view.gd`
+- `src/campaign/ui/squad_screen.gd`
 - `src/campaign/ui/strategy_art.gd`
 - `src/coop/coop_codec.gd`
+- `src/coop/coop_score.gd`
 - `src/coop/coop_session.gd`
 - `src/menu/coop_screen.gd`
+- `src/menu/score_screen.gd`
 
 ## How to use
 
@@ -261,8 +291,8 @@ The patch is a unified diff with paths relative to the recovered project root. A
 
 - The mod was built and boot-tested with a local copy of the recovered project and Godot 4.7.2.
 - Script parse checks, editor import, export build, and headless boot passed at each pass.
-- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, generated maps and map choice, location catalog, faction starts, co-op seed and map options, saved layout snapshots, ally task forces, and co-op ally claims still need more live testing.
-- The latest pass has headless checks for map generation and validation at 12, 20, 28, and 36 provinces, original vs generated campaign start, larger MapView sizing, ally turns, campaign save/load with allies, and co-op campaign packing. The screens were not viewed live.
+- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, generated maps and map choice, location catalog, faction starts, co-op seed and map options, saved layout snapshots, ally task forces, co-op ally full control, and wounded in action still need more live testing.
+- The latest passes have headless checks for map generation and validation at 12, 20, 28, and 36 provinces, original vs generated campaign start, larger MapView sizing, ally turns, campaign save/load with allies, co-op campaign packing, and wounded-in-action rolls, standby, morale, support, newspaper dead counts, and lost-battle deaths. The screens were not viewed live.
 - No live automated battle test is included in this repository.
 
 ## Notes

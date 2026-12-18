@@ -15,7 +15,6 @@ const RECRUIT_PER_TURN: = 5
 const ATTACK_MARGIN: = 1.35
 const ATTACK_EXTRA: = 2
 const SUPPORT_BONUS: = 0.35
-const GUEST_BONUS: = 0.15
 
 const NAMES: Dictionary[int, Array] = {
 	Soldier.Faction.US: ["RIVERINE GROUP", "HIGHLAND RANGERS", "AIR CAVALRY", "DELTA PATROL"],
@@ -51,10 +50,19 @@ static func take_turn(campaign: Campaign, rng: RandomNumberGenerator) -> void:
 		if ally == null:
 			continue
 		ally.strength += RECRUIT_PER_TURN + rng.randi_range(0, 2)
-		var target_id: = _pick_target(campaign, ally, rng, used)
+		var guest_owned: = _guest_commands(ally.id)
+		var target_id: = -1
+		if guest_owned:
+			if ally.hold:
+				ally.target = -1
+				ally.last_result = "HOLDING"
+				continue
+			target_id = ally.target if _target_allowed(campaign, ally.target) else -1
+		if not guest_owned:
+			target_id = _pick_target(campaign, ally, rng, used)
 		ally.target = target_id
 		if target_id < 0:
-			ally.last_result = "WAITING"
+			ally.last_result = "NO ORDER" if guest_owned else "WAITING"
 			continue
 		used.append(target_id)
 		var province: = campaign.map.provinces[target_id]
@@ -67,8 +75,6 @@ static func take_turn(campaign: Campaign, rng: RandomNumberGenerator) -> void:
 		var attack: = float(commit)
 		if campaign.supported_ally == ally.id:
 			attack *= 1.0 + SUPPORT_BONUS
-		if _guest_commands(ally.id):
-			attack *= 1.0 + GUEST_BONUS
 		var outcome: = Resolver.resolve(attack, defense, rng)
 		var attacker_lost: = Resolver.men_lost(outcome.attacker_losses, attack, commit)
 		var defender_lost: = Resolver.men_lost(outcome.defender_losses, defense, province.garrison)
@@ -91,28 +97,24 @@ static func take_turn(campaign: Campaign, rng: RandomNumberGenerator) -> void:
 			ally.last_result = "FAILED AT %s" % place
 			campaign.log_line( func() -> String:
 				return "ALLY %s FAILED AT %s" % [ally.name, place])
-		# Show the next planned target on the map for the coming turn.
-		var next_used: Array[int] = []
-		for other in campaign.allies:
-			if other != null and other != ally and other.target >= 0:
-				next_used.append(other.target)
-		ally.target = _pick_target(campaign, ally, rng, next_used)
+		if guest_owned:
+			ally.target = -1
+			ally.hold = false
+		else:
+			# Show the next planned target on the map for the coming turn.
+			var next_used: Array[int] = []
+			for other in campaign.allies:
+				if other != null and other != ally and other.target >= 0:
+					next_used.append(other.target)
+			ally.target = _pick_target(campaign, ally, rng, next_used)
 
 
 static func _pick_target(campaign: Campaign, ally: CampaignAlly,
 		rng: RandomNumberGenerator, used: Array[int]) -> int:
 	var best: = -1
 	var best_score: = INF
-	var has_ground: = campaign.map.count_held_by(campaign.player) > 0
 	for province in campaign.map.provinces:
-		if province.owner == campaign.player or province.owner == Province.NO_OWNER:
-			continue
-		if used.has(province.id):
-			continue
-		if has_ground:
-			if not campaign.map.has_neighbor_held_by(province.id, campaign.player):
-				continue
-		elif not province.coast:
+		if not _target_allowed(campaign, province.id) or used.has(province.id):
 			continue
 		var score: = Resolver.defense_strength(province) + rng.randf_range(0.0, 3.0)
 		if province.capital or province.stronghold:
@@ -121,6 +123,31 @@ static func _pick_target(campaign: Campaign, ally: CampaignAlly,
 			best_score = score
 			best = province.id
 	return best
+
+
+static func _target_allowed(campaign: Campaign, province_id: int) -> bool:
+	if campaign == null or province_id < 0 or province_id >= campaign.map.provinces.size():
+		return false
+	var province: = campaign.map.provinces[province_id]
+	if province.owner == campaign.player or province.owner == Province.NO_OWNER:
+		return false
+	if campaign.map.count_held_by(campaign.player) > 0:
+		return campaign.map.has_neighbor_held_by(province_id, campaign.player)
+	return province.coast
+
+
+static func legal_targets(campaign: Campaign) -> Array[int]:
+	var out: Array[int] = []
+	if campaign == null:
+		return out
+	for province in campaign.map.provinces:
+		if _target_allowed(campaign, province.id):
+			out.append(province.id)
+	return out
+
+
+static func target_allowed(campaign: Campaign, province_id: int) -> bool:
+	return _target_allowed(campaign, province_id)
 
 
 static func _guest_commands(ally_id: int) -> bool:

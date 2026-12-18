@@ -1,3 +1,73 @@
+--- a/src/battle/battle.gd
++++ b/src/battle/battle.gd
+@@ -226,6 +226,7 @@
+ var _squads: Dictionary[SpawnZone, SquadMorale] = {}
+ 
+ var _squad_dead: Array[int] = []
++var _death_causes: Dictionary[int, String] = {}
+ 
+ var _downed_players: Array[int] = []
+ 
+@@ -482,7 +483,7 @@
+ 		elif player_kit:
+ 			player.loadout = player_kit
+ 		add_child(player)
+-		player.vitals.died.connect(_on_side_fell.unbind(1))
++		player.vitals.died.connect(_on_player_died)
+ 		player.global_position = start.global_position
+ 		player.rotation.y = start.global_rotation.y
+ 		if not _defense_start.is_empty():
+@@ -2415,7 +2416,7 @@
+ 	add_child(player)
+ 	_spare_on_the_beach(player)
+ 	assert (Player.current == player, "the new man is the player the moment he's in")
+-	player.vitals.died.connect(_on_side_fell.unbind(1))
++	player.vitals.died.connect(_on_player_died)
+ 	player.take_place(place)
+ 	player.rotation.y = soldier.rotation.y
+ 	player.vitals.armor = soldier.vitals.armor
+@@ -2569,7 +2570,7 @@
+ 
+ func _watch(soldier: Soldier) -> void :
+ 	_beach_rules(soldier)
+-	soldier.vitals.died.connect(_on_soldier_died.bind(soldier).unbind(1))
++	soldier.vitals.died.connect(_on_soldier_died.bind(soldier))
+ 	soldier.vitals.revived.connect(_on_soldier_revived.bind(soldier))
+ 	if is_set_up and Commissar.is_commissar(soldier.loadout):
+ 		_enlist_commissar(soldier)
+@@ -2585,13 +2586,23 @@
+ 	if soldier.roster_index >= 0:
+ 		_squad_dead.erase(soldier.roster_index)
+ 		_shore_casualties.erase(soldier.roster_index)
++		_death_causes.erase(soldier.roster_index)
+ 	elif not soldier.is_enemy() and not soldier.landing_reinforcement:
+ 		_allies_dead = maxi(0, _allies_dead - 1)
+ 
+ 
+ 
+ 
+-func _on_soldier_died(soldier: Soldier) -> void :
++func _on_player_died(hit: HitInfo) -> void :
++	if is_instance_valid(player) and player.roster_index >= 0:
++		_death_causes[player.roster_index] = WoundedInAction.cause_of(hit, player.vitals)
++	_on_side_fell()
++
++
++
++func _on_soldier_died(hit: HitInfo, soldier: Soldier) -> void :
++	if soldier.roster_index >= 0:
++		_death_causes[soldier.roster_index] = WoundedInAction.cause_of(hit, soldier.vitals)
+ 
+ 	for commissar: Commissar in _commissars:
+ 		if is_instance_valid(commissar) and not commissar.player_side and commissar.man == soldier:
+@@ -3591,6 +3602,7 @@
+ 	result.outcome = outcome
+ 	result.recipe = "" if _heli_refused else map_recipe
+ 	result.dead = _mission_dead(_settlement_actors(), outcome == BattleResult.Outcome.WON)
++	result.death_causes = _death_causes.duplicate()
+ 	result.evacuated.assign(_evacuated)
+ 	var brief: = BattleBrief.current
+ 	result.kills = stats.kills_by_faction.get(brief.sides[0].faction, 0) if brief and not brief.sides.is_empty() else stats.kills
 --- a/src/battle/enemies/soldier.gd
 +++ b/src/battle/enemies/soldier.gd
 @@ -320,6 +320,12 @@
@@ -820,6 +890,28 @@
  	_flash_left -= delta
  	_after_left -= delta
  	_radio_left -= delta
+--- a/src/battle/hud/damage_overlay.gd
++++ b/src/battle/hud/damage_overlay.gd
+@@ -46,7 +46,7 @@
+ func _ready() -> void :
+ 	mouse_filter = MOUSE_FILTER_IGNORE
+ 	player.vitals.hurt.connect(_on_hurt.unbind(1))
+-	player.vitals.died.connect(_on_died.unbind(1))
++	player.vitals.died.connect(_on_died)
+ 	player.vitals.revived.connect(_on_revived)
+ 	hands_on = BattleBrief.is_mission() or (BattleBrief.current != null and BattleBrief.current.shared())
+ 	_title = _line("KILLED IN ACTION", 56)
+@@ -73,8 +73,9 @@
+ 	queue_redraw()
+ 
+ 
+-func _on_died() -> void :
++func _on_died(hit: HitInfo) -> void :
+ 	_dead_for = 0.0
++	_title.text = "WOUNDED IN ACTION" if WoundedInAction.player_wounded(player, hit) else "KILLED IN ACTION"
+ 	_title.visible = true
+ 	queue_redraw()
+ 
 --- a/src/battle/player/player.gd
 +++ b/src/battle/player/player.gd
 @@ -177,6 +177,9 @@
@@ -979,6 +1071,37 @@
  
  
  		for node in tree.get_nodes_in_group(HitInfo.GROUP):
+--- a/src/campaign/bridge/battle_result.gd
++++ b/src/campaign/bridge/battle_result.gd
+@@ -10,6 +10,8 @@
+ var recipe: = ""
+ 
+ var dead: Array[int] = []
++var wounded: Array[int] = []
++var death_causes: Dictionary[int, String] = {}
+ 
+ 
+ var evacuated: Array[int] = []
+--- a/src/campaign/bridge/war_report.gd
++++ b/src/campaign/bridge/war_report.gd
+@@ -11,6 +11,7 @@
+ 
+ 
+ var fallen: Array[Man] = []
++var wounded: Array[Man] = []
+ 
+ var promoted: Dictionary[Man, Loadout.Gear] = {}
+ 
+@@ -50,6 +51,9 @@
+ 	report.support_before = mine.support
+ 	report.owners_before = campaign.owners()
+ 	Aftermath.apply(campaign, order, result)
++	for index in result.wounded:
++		if index >= 0 and index < report.men.size():
++			report.wounded.append(report.men[index])
+ 	if result.stats != null and result.stats.press != null:
+ 		report.press_support = result.stats.press.support_change
+ 		report.guest_money = result.stats.press.fee
 --- a/src/campaign/maps/granovia.gd
 +++ b/src/campaign/maps/granovia.gd
 @@ -5,11 +5,6 @@
@@ -1051,6 +1174,59 @@
  		return null
  	return map
  
+--- a/src/campaign/missions/side_missions.gd
++++ b/src/campaign/missions/side_missions.gd
+@@ -261,6 +261,8 @@
+ 	var news: = NewsWire.mission_facts(campaign, order)
+ 	var men: = order.men
+ 	var won: = result.outcome == BattleResult.Outcome.WON
++	WoundedInAction.tick_missions(campaign)
++	var wounded: = WoundedInAction.settle_battle(campaign, order, result, won)
+ 	Morale.after_battle(men, result, won)
+ 	var fallen: Array[Man] = []
+ 	for index in men.size():
+@@ -274,7 +276,7 @@
+ 
+ 	if won or (offer.kind not in [&"patrol", &"rescue"] and offer.kind not in SideMissionCatalog.SOLO_KINDS):
+ 		for man in men:
+-			if man not in fallen:
++			if man not in fallen and man not in wounded and man.standby_missions == 0:
+ 				man.battles += 1
+ 				Aftermath.promote(campaign, man)
+ 	for man in fallen:
+--- a/src/campaign/model/army.gd
++++ b/src/campaign/model/army.gd
+@@ -10,7 +10,7 @@
+ static func squad(campaign: Campaign) -> Array[Man]:
+ 	var out: Array[Man] = []
+ 	for man in campaign.squad:
+-		if man in campaign.army:
++		if man in campaign.army and not man.on_standby():
+ 			out.append(man)
+ 	return out
+ 
+@@ -32,7 +32,11 @@
+ 
+ 
+ static func keep_squad(campaign: Campaign, men: Array[Man]) -> void :
+-	campaign.squad.assign(men.slice(0, SQUAD_MAX))
++	var ready: Array[Man] = []
++	for man in men:
++		if man != null and not man.on_standby():
++			ready.append(man)
++	campaign.squad.assign(ready.slice(0, SQUAD_MAX))
+ 	campaign.squad_initialized = true
+ 
+ 
+@@ -95,7 +99,7 @@
+ 	if uniques(men) > LoadoutCatalog.MOST_UNIQUE:
+ 		return false
+ 	for man in men:
+-		if man not in campaign.army\
++		if man not in campaign.army or man.on_standby()\
+ 		or not LoadoutCatalog.role_allowed(campaign.player, LoadoutCatalog.role_index(man.loadout)):
+ 			return false
+ 	return true
 --- a/src/campaign/model/campaign.gd
 +++ b/src/campaign/model/campaign.gd
 @@ -77,6 +77,9 @@
@@ -1131,6 +1307,20 @@
  	campaign._save_path = path
  	campaign._on_file = true
  	campaign._fold_introductions(path)
+--- a/src/campaign/model/man.gd
++++ b/src/campaign/model/man.gd
+@@ -17,6 +17,11 @@
+ 
+ @export var badges: Array[BattleOrder.Insertion] = []
+ 
++@export var standby_missions: = 0
++
++
++func on_standby() -> bool:
++	return standby_missions > 0
+ 
+ 
+ func morale() -> int:
 --- a/src/campaign/model/province.gd
 +++ b/src/campaign/model/province.gd
 @@ -30,6 +30,9 @@
@@ -1143,6 +1333,58 @@
  
  @export var fortified: = false
  
+--- a/src/campaign/rules/aftermath.gd
++++ b/src/campaign/rules/aftermath.gd
+@@ -35,7 +35,8 @@
+ 
+ 
+ 	var line_at: = campaign.journal.size()
+-
++	WoundedInAction.tick_missions(campaign)
++	var wounded: = WoundedInAction.settle_battle(campaign, order, result, won)
+ 	var evacuated: Array[Man] = []
+ 	var fallen: Array[Man] = []
+ 	for index in men.size():
+@@ -64,7 +65,7 @@
+ 		if order.insertion == BattleOrder.Insertion.PARATROOP:
+ 
+ 			for man in men:
+-				if man not in fallen and man not in evacuated:
++				if man not in fallen and man not in evacuated and man not in wounded:
+ 					fallen.append(man)
+ 			line = WIPED_OUT if evacuated.is_empty() else FAILED
+ 		else:
+@@ -80,7 +81,7 @@
+ 		line = LOST
+ 
+ 	for man in men:
+-		if man not in fallen and man not in evacuated:
++		if man not in fallen and man not in evacuated and man not in wounded and man.standby_missions == 0:
+ 			man.battles += 1
+ 			promote(campaign, man)
+ 
+--- a/src/campaign/rules/morale.gd
++++ b/src/campaign/rules/morale.gd
+@@ -21,6 +21,8 @@
+ 		if index in result.dead:
+ 			continue
+ 		var man: = men[index]
++		if man.standby_missions > 0:
++			continue
+ 		var kills: = int(result.kills_by_man.get(index, 0))
+ 		var work: = int(result.work_by_man.get(index, 0))
+ 		man.kills += kills
+--- a/src/campaign/rules/squad_pick.gd
++++ b/src/campaign/rules/squad_pick.gd
+@@ -69,7 +69,7 @@
+ 	var picked: Array[Man] = squad.duplicate()
+ 	if picked.size() >= Army.SQUAD_MAX or pool.is_empty():
+ 		return picked
+-	var left: = _ranked(pool.filter( func(man: Man) -> bool: return man not in picked))
++	var left: = _ranked(pool.filter( func(man: Man) -> bool: return man not in picked and not man.on_standby()))
+ 	var have: = Army.counts(picked)
+ 	var round: Array[int] = Roster.TEAM.duplicate()
+ 	round.append_array(LoadoutCatalog.UNIQUE_ROLES.keys())
 --- a/src/campaign/rules/turn_runner.gd
 +++ b/src/campaign/rules/turn_runner.gd
 @@ -52,6 +52,7 @@
@@ -1232,7 +1474,7 @@
  
  	if not _following and not JournalLog.collapsed and _map.arrows_cross(Rect2(_log.position - MAP_RECT.position, JournalLog.OPEN)):
  		_log.collapse()
-@@ -708,6 +744,76 @@
+@@ -708,6 +744,96 @@
  
  
  
@@ -1255,12 +1497,27 @@
 +	if ally == null:
 +		return
 +	if _following and _campaign.coop and CoopSession.playing():
-+		CoopSession.ask_ally(ally.id)
++		var owner: = CoopSession.ally_owner(ally.id)
++		if owner == CoopSession.own_seat():
++			var targets: = AllyFaction.legal_targets(_campaign)
++			var at: = -1
++			if ally.hold:
++				at = targets.size()
++			elif ally.target >= 0:
++				at = targets.find(ally.target)
++			else:
++				at = targets.size() - 1
++			var next: = posmod(at + 1, targets.size() + 1)
++			var chosen: = -1 if next >= targets.size() else targets[next]
++			CoopSession.order_ally(ally.id, chosen)
++			UiSounds.play(UiSounds.Cue.STEP)
++		elif owner < 0:
++			CoopSession.ask_ally(ally.id)
 +	else:
 +		_campaign.supported_ally = -1 if _campaign.supported_ally == ally.id else ally.id
 +		UiSounds.play(UiSounds.Cue.CONFIRM)
 +		_share()
-+	_refresh_ally_panel()
++		_refresh_ally_panel()
 +
 +
 +func _refresh_ally_panel() -> void :
@@ -1284,12 +1541,17 @@
 +		owner = CoopSession.ally_owner(ally.id)
 +	if _following and _campaign.coop and CoopSession.playing():
 +		if owner == CoopSession.own_seat():
-+			_ally_target.text = "YOUR COMMAND: %s" % target
-+			_ally_button.caption = "COMMANDING"
-+			_ally_button.disabled = true
++			if ally.hold:
++				_ally_target.text = "ORDER: HOLD"
++			elif ally.target >= 0:
++				_ally_target.text = "ORDER: %s" % target
++			else:
++				_ally_target.text = "NO ORDER"
++			_ally_button.caption = "CHANGE ORDER"
++			_ally_button.disabled = false
 +		elif owner > 0:
 +			_ally_target.text = "PLAYER %d COMMANDS" % owner
-+			_ally_button.caption = "TAKE COMMAND"
++			_ally_button.caption = "TAKEN"
 +			_ally_button.disabled = true
 +		else:
 +			_ally_target.text = "TARGET: %s" % target
@@ -1309,7 +1571,7 @@
  func _show_players() -> void :
  	var shown: = _campaign.coop and CoopSession.in_room()
  	_players.visible = shown
-@@ -718,6 +824,8 @@
+@@ -718,6 +844,8 @@
  	_map.covered = [Rect2(ADVISOR.position - MAP_RECT.position, ADVISOR.size)]
  	if shown:
  		_map.covered.append(Rect2(_players.position - MAP_RECT.position, _players.size))
@@ -1318,7 +1580,7 @@
  
  
  
-@@ -829,6 +937,8 @@
+@@ -829,6 +957,8 @@
  	add_child(_card)
  	_host_pointer = CoopPointer.new()
  	add_child(_host_pointer)
@@ -1327,7 +1589,7 @@
  
  	_carry_icon.reparent(_host_pointer, false)
  	_carry_icon.z_index = 0
-@@ -934,7 +1044,7 @@
+@@ -934,7 +1064,7 @@
  		_drawn_controls(self, drawn)
  		over = _click_lands(drawn, at)
  	if over == _map:
@@ -1336,7 +1598,7 @@
  	else:
  		_map._hover(-1)
  	if not refresh and over == _host_hover:
-@@ -2508,11 +2618,16 @@
+@@ -2508,11 +2638,16 @@
  
  
  
@@ -1354,7 +1616,7 @@
  		if _advisor.is_visible_in_tree() and not _following:
  			targets[_advisor] = ADVISOR.get_center()
  		return targets
-@@ -2535,7 +2650,7 @@
+@@ -2535,7 +2670,7 @@
  	if part == Part.MAP:
  		if targets.has(_advisor) and ADVISOR.has_point(point):
  			return _advisor
@@ -1702,6 +1964,26 @@
  
  
  
+--- a/src/campaign/ui/squad_screen.gd
++++ b/src/campaign/ui/squad_screen.gd
+@@ -213,7 +213,7 @@
+ 
+ 		_name.translated = false
+ 		_name.text = soldier.name.to_upper()
+-		tip = ""
++		tip = "WOUNDED IN ACTION - STANDBY %d MISSIONS" % soldier.standby_missions if soldier.on_standby() else ""
+ 		queue_redraw()
+ 
+ 	func show_plus() -> void :
+@@ -1185,7 +1185,7 @@
+ 
+ 
+ func _may_join(man: Man) -> bool:
+-	return _squad.size() < Army.SQUAD_MAX\
++	return not man.on_standby() and _squad.size() < Army.SQUAD_MAX\
+ 	and ( not LoadoutCatalog.is_unique(man.loadout) or SquadPick.room_for_unique(_squad))
+ 
+ 
 --- a/src/campaign/ui/strategy_art.gd
 +++ b/src/campaign/ui/strategy_art.gd
 @@ -120,6 +120,11 @@
@@ -1738,6 +2020,26 @@
  	for script in owned:
  		_owned[script.get_global_name()] = script
  	_catalog = [RoleData, WeaponData, GrenadeData, ItemData]
+--- a/src/coop/coop_score.gd
++++ b/src/coop/coop_score.gd
+@@ -57,7 +57,7 @@
+ 		var badges: Array = []
+ 		badges.assign(man.badges)
+ 		men.append({"name": man.name, "face": man.face_id, "badges": badges, "kills": report.kills.get(man, 0), 
+-			"fallen": man in report.fallen, "rose": report.promoted.get(man, -1), "earned": report.badged.get(man, -1)})
++			"fallen": man in report.fallen, "wounded": man in report.wounded, "rose": report.promoted.get(man, -1), "earned": report.badged.get(man, -1)})
+ 	told["men"] = men
+ 	told["pay"] = [report.province_money, report.bonus_money, report.guest_money, report.money_before, 
+ 		report.money_after, int(report.faction), report.support_before, report.support_after, report.press_support]
+@@ -202,6 +202,8 @@
+ 		report.kills[man] = mini(entry["kills"], MOST)
+ 	if entry.get("fallen") == true:
+ 		report.fallen.append(man)
++	if entry.get("wounded") == true:
++		report.wounded.append(man)
+ 	var rose: Variant = entry.get("rose")
+ 	if rose is int and rose >= 0 and rose < Loadout.Gear.size():
+ 		report.promoted[man] = rose as Loadout.Gear
 --- a/src/coop/coop_session.gd
 +++ b/src/coop/coop_session.gd
 @@ -63,7 +63,7 @@
@@ -1745,7 +2047,7 @@
  
  
 -enum Message{HELLO, PLAYERS, CAMPAIGN, VIEW, CLAIM, TRAP, RIDE, POINTER, RULES, READY, NOTICE, SCORES, LOAD, KIT, MAP_REQUEST, MAP_PART}
-+enum Message{HELLO, PLAYERS, CAMPAIGN, VIEW, CLAIM, TRAP, RIDE, POINTER, RULES, READY, NOTICE, SCORES, LOAD, KIT, MAP_REQUEST, MAP_PART, ALLY}
++enum Message{HELLO, PLAYERS, CAMPAIGN, VIEW, CLAIM, TRAP, RIDE, POINTER, RULES, READY, NOTICE, SCORES, LOAD, KIT, MAP_REQUEST, MAP_PART, ALLY, ALLY_ORDER}
  
  enum Plays{CAMPAIGN, QUICK_PLAY, CUSTOM}
  
@@ -1767,7 +2069,7 @@
  
  
  
-@@ -255,6 +259,60 @@
+@@ -255,6 +259,65 @@
  	return current.link.my_seat if playing() else 0
  
  
@@ -1786,6 +2088,11 @@
 +static func ask_ally(ally_id: int) -> void :
 +	if is_instance_valid(current) and not current.link.hosting and current.link.state == CoopLink.State.MATCHED:
 +		current.link.send(message(Message.ALLY, ally_id))
++
++
++static func order_ally(ally_id: int, target_id: int) -> void :
++	if is_instance_valid(current) and not current.link.hosting and current.link.state == CoopLink.State.MATCHED:
++		current.link.send(message(Message.ALLY_ORDER, {"ally": ally_id, "target": target_id}))
 +
 +
 +static func ally_owner(ally_id: int) -> int:
@@ -1828,7 +2135,7 @@
  
  
  
-@@ -593,6 +651,7 @@
+@@ -593,6 +656,7 @@
  	code = ""
  	names.clear()
  	claims.clear()
@@ -1836,7 +2143,7 @@
  	scores.clear()
  	view = {}
  	_ride = []
-@@ -601,6 +660,9 @@
+@@ -601,6 +665,9 @@
  	plays = Plays.CAMPAIGN
  	custom = CoopRoomMap.new()
  	faction = Soldier.Faction.US
@@ -1846,7 +2153,7 @@
  	reconnecting = false
  	handed = false
  	_campaign = null
-@@ -626,6 +688,10 @@
+@@ -626,6 +693,10 @@
  
  func _room_opened(opened: String) -> void :
  	code = opened
@@ -1857,7 +2164,7 @@
  	names = {CoopLink.HOST: Settings.player_name}
  	_known.clear()
  	_owed.clear()
-@@ -671,6 +737,7 @@
+@@ -671,6 +742,7 @@
  	_owed.erase(seat)
  	names.erase(seat)
  	claims.erase(seat)
@@ -1865,7 +2172,7 @@
  	scores.erase(seat)
  	ready_seats.erase(seat)
  	_stale = true
-@@ -895,7 +962,12 @@
+@@ -895,7 +967,12 @@
  		return false
  	if not _send(Message.SCORES, scores):
  		return false
@@ -1879,22 +2186,35 @@
  		return false
  	if not _send(Message.READY, {"seats": ready_seats}):
  		return false
-@@ -991,6 +1063,14 @@
+@@ -991,6 +1068,27 @@
  		and CoopClaims.claim(Army.squad(_campaign), claims, seat, _campaign.army[place]):
  			_stale = true
  			players_changed.emit()
 +	elif kind == Message.ALLY and payload is int and _campaign != null:
 +		var ally_id: int = payload
 +		var valid: bool = ally_id >= 0 and ally_id < _campaign.allies.size()
-+		var free: bool = not ally_claims.values().has(ally_id) or int(ally_claims.get(seat, -1)) == ally_id
++		var free: bool = not ally_claims.values().has(ally_id)
 +		if valid and free:
 +			ally_claims[seat] = ally_id
 +			_stale = true
 +			players_changed.emit()
++	elif kind == Message.ALLY_ORDER and payload is Dictionary and _campaign != null:
++		var order: Dictionary = payload
++		var ally_id: Variant = order.get("ally")
++		var target_id: Variant = order.get("target")
++		if ally_id is int and ally_claims.get(seat, -1) == ally_id and target_id is int\
++		and ally_id >= 0 and ally_id < _campaign.allies.size():
++			var target: int = target_id
++			if target == -1 or AllyFaction.target_allowed(_campaign, target):
++				var ally: = _campaign.allies[ally_id]
++				ally.target = target
++				ally.hold = target == -1
++				_stale = true
++				players_changed.emit()
  	elif kind == Message.TRAP and payload is Dictionary and CoopCodec.plain(payload):
  		trap_asked.emit(seat, payload)
  	elif kind == Message.KIT and payload is Dictionary and payload.get("slot") is int and payload.get("item") is String:
-@@ -1048,6 +1128,25 @@
+@@ -1048,6 +1146,25 @@
  			var on: Variant = sent.get("friendly_fire")
  			if on is bool:
  				friendly_fire = on
@@ -2005,3 +2325,71 @@
  	_configure = null
  	_map_title = null
  	_difficulty = null
+--- a/src/menu/score_screen.gd
++++ b/src/menu/score_screen.gd
+@@ -196,6 +196,7 @@
+ 	var player: = 0
+ 	var kills: = 0
+ 	var fallen: = false
++	var wounded: = false
+ 
+ 	var chevron_icon: Texture2D
+ 
+@@ -217,10 +218,11 @@
+ 		mouse_filter = Control.MOUSE_FILTER_IGNORE
+ 		size = SIZE
+ 
+-	func show_man(man: Man, face: Texture2D, man_kills: int, fell: bool, rose: Texture2D, earned: Texture2D) -> void :
++	func show_man(man: Man, face: Texture2D, man_kills: int, fell: bool, rose: Texture2D, earned: Texture2D, hurt: bool = false) -> void :
+ 		portrait = face
+ 		kills = man_kills
+ 		fallen = fell
++		wounded = hurt
+ 		chevron_icon = rose
+ 		badge_icon = earned
+ 		insignia = man.badges
+@@ -235,8 +237,9 @@
+ 		MenuStyle.content_face(_kills_text)
+ 		_kills_text.alignment = HORIZONTAL_ALIGNMENT_CENTER
+ 		add_child(_kills_text)
+-		if fallen:
++		if fallen or wounded:
+ 			stamp = Stamp.new()
++			stamp.caption = "WIA" if wounded else "KIA"
+ 			stamp.size = STAMP_SIZE
+ 			stamp.position = FACE.get_center() - STAMP_SIZE / 2.0
+ 			stamp.rotation_degrees = STAMP_TILT
+@@ -285,11 +288,14 @@
+ 
+ 
+ class Stamp extends Control:
++	var caption: = "KIA"
++
+ 	func _init() -> void :
+ 		mouse_filter = Control.MOUSE_FILTER_IGNORE
+ 
+ 	func _ready() -> void :
+-		var label: = MenuStyle.value("KIA", Rect2(Vector2.ZERO, size), true, MenuStyle.RED)
++		var color: = MenuStyle.ACCENT if caption == "WIA" else MenuStyle.RED
++		var label: = MenuStyle.value(caption, Rect2(Vector2.ZERO, size), true, color)
+ 		MenuStyle.narrow_to_fit(label, 3.0)
+ 		var width: = label.ink_bounds().size.x
+ 		const MARGIN: = 6.0
+@@ -306,7 +312,7 @@
+ 		add_child(label)
+ 
+ 	func _draw() -> void :
+-		draw_rect(Rect2(Vector2.ZERO, size), MenuStyle.RED, false, 2)
++		draw_rect(Rect2(Vector2.ZERO, size), MenuStyle.ACCENT if caption == "WIA" else MenuStyle.RED, false, 2)
+ 
+ 
+ func _ready() -> void :
+@@ -757,7 +763,7 @@
+ 		var earned: int = _report.badged.get(man, -1)
+ 		tile.show_man(man, FaceCatalog.portrait(_report.faction, man.face_id), _report.kills.get(man, 0), 
+ 			man in _report.fallen, MenuStyle.GEAR_ICONS[rose] if rose >= 0 else null, 
+-			Badges.icon(earned as BattleOrder.Insertion) if earned >= 0 else null)
++			Badges.icon(earned as BattleOrder.Insertion) if earned >= 0 else null, man in _report.wounded)
+ 		tile.visible = false
+ 		plate.add_child(tile)
+ 		_tiles.append(tile)
