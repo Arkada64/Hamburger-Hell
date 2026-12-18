@@ -1,6 +1,6 @@
 # Hamburger Hell
 
-**Hamburger Hell** is a gameplay and AI mod for **Hamburger Hill 0.15.1**. It keeps the base game rules and art, and changes how firefights work: suppression, cover, flanking, grenades, smoke, squad allies, fixed defenders, large spawns, and AI movement.
+**Hamburger Hell** is a gameplay and AI mod for **Hamburger Hill 0.15.1**. It keeps the base game rules and art, and changes how firefights work: suppression, cover, flanking, grenades, smoke, squad allies, fixed defenders, large spawns, AI movement, and player shot deviation.
 
 This repository holds only the mod files and patch. It does not contain the game, game assets, extracted resources, or a rebuilt game executable. You need your own copy of Hamburger Hill 0.15.1.
 
@@ -78,6 +78,18 @@ Moving fire:
 - A non-fatal hit opens a 0.6 s return-fire window. If the hit came from a live enemy, the soldier can fire a moving shot after 0.12 s even while in pain. The pain flinch does not hide the fire or movement sprite during that window.
 - Machine gunners, tripod gunners, melee, flamethrowers, and launchers do not use moving shots.
 
+### 7. Player shot deviation
+
+Player guns now add direct spread on top of the weapon pattern, movement spread, and suppression cone:
+
+- Base deviation is 0.45 degrees.
+- Stance adds 0.55 degrees standing, 0.30 crouching, and 0.15 prone.
+- Movement adds up to 1.8 degrees at full speed, capped at 1.4x normal move speed.
+- Missing health adds up to 2.2 degrees at zero health.
+- Rate of fire adds up to 1.4 degrees. It builds with the spray count over 4 fast shots and fades to zero when the gap since the last shot reaches 0.35 s.
+- A healthy, still, standing player's first slow shot gets 1.0 degree of extra spread. A wounded player firing fast on the move gets several degrees more.
+- This applies only to player firearms. Set `ENABLED = false` in `accuracy.gd` to restore the old accuracy.
+
 ## Tuning
 
 Most tuning is in small files with named constants:
@@ -89,6 +101,7 @@ Most tuning is in small files with named constants:
 | `src/battle/enemies/window_defense.gd` | Fixed-post leave threshold, cover radius, retry time. |
 | `src/battle/enemies/field_advance.gd` | Open-ground cover chance, cover hold time, leave chance, Deathmatch bounding. |
 | `src/battle/enemies/moving_fire.gd` | Moving spread, close-range distance, shot interval, hit return-fire timing, sprite show time. |
+| `src/battle/player/accuracy.gd` | Player base deviation, stance, movement, missing health, and rate-of-fire spread. |
 | `src/battle/props/spawn_zone.gd` | `SPAWN_COVER` (how many men get cover posts) and `ON_COVER` (how many hold posts). |
 
 Each feature has an `ENABLED` switch where it has its own tuning file. Set it to `false` to turn that feature off.
@@ -111,6 +124,11 @@ Main modified constants:
 | `moving_fire.gd` | `SPREAD` / `CLOSE_SPREAD` / `CLOSE_RANGE` | 2.4x / 1.0x / 7.0 m |
 | `moving_fire.gd` | `INTERVAL` / `SHOW` | 0.9 to 1.6 s / 0.14 s |
 | `moving_fire.gd` | `HIT_DELAY` / `HIT_WINDOW` | 0.12 s / 0.6 s |
+| `accuracy.gd` | `BASE_DEGREES` | 0.45 deg |
+| `accuracy.gd` | `STANCE_DEGREES` | 0.55 / 0.30 / 0.15 deg |
+| `accuracy.gd` | `MOVE_DEGREES` / `MOVE_SPEED_CAP` | 1.8 deg / 1.4x |
+| `accuracy.gd` | `WOUND_DEGREES` | 2.2 deg |
+| `accuracy.gd` | `RAPID_DEGREES` / `RAPID_GAP` / `RAPID_SHOTS` | 1.4 deg / 0.35 s / 4 |
 | `spawn_zone.gd` | `SPAWN_COVER` / `ON_COVER` | 1.0 / 0.65 |
 
 ## Repository contents
@@ -121,6 +139,7 @@ Main modified constants:
 - `mod/src/battle/enemies/window_defense.gd`: new.
 - `mod/src/battle/enemies/field_advance.gd`: new.
 - `mod/src/battle/enemies/moving_fire.gd`: new.
+- `mod/src/battle/player/accuracy.gd`: new.
 
 The patch edits these base scripts:
 
@@ -153,7 +172,7 @@ The patch is a unified diff with paths relative to the recovered project root. A
 
 - The mod was built and boot-tested with a local copy of the recovered project and Godot 4.7.2.
 - Script parse checks, editor import, export build, and headless boot passed at each pass.
-- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, and suppression tuning changes still need more live testing.
+- Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, and player shot deviation changes still need more live testing.
 - No live automated battle test is included in this repository.
 
 ## Notes

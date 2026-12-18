@@ -887,20 +887,24 @@
  
  	var steady: = _steadiness()
 -	var offset: = _pattern_at(_spray) * steady + _scatter(_move_spread() * steady)
-+	var offset: = _pattern_at(_spray) * steady + _scatter(_move_spread() * steady + Suppression.bloom_degrees(player.suppression))
++	var offset: = _pattern_at(_spray) * steady + _scatter(_move_spread() * steady + Suppression.bloom_degrees(player.suppression) + _accuracy_degrees())
  	_climb += (_pattern_at(_spray + 1.0) - _pattern_at(_spray)) * steady * data.view_kick
  	_spray += 1.0
  	_since_shot = 0.0
-@@ -1593,7 +1593,7 @@
+@@ -1593,7 +1593,11 @@
  
  
  func _bloom_degrees() -> float:
 -	return (_move_spread() + _pattern_at(_spray).length()) * _steadiness()
-+	return (_move_spread() + _pattern_at(_spray).length()) * _steadiness() + Suppression.bloom_degrees(player.suppression)
++	return (_move_spread() + _pattern_at(_spray).length()) * _steadiness() + Suppression.bloom_degrees(player.suppression) + _accuracy_degrees()
++
++
++func _accuracy_degrees() -> float:
++	return PlayerAccuracy.extra_degrees(player, data, _spray, _since_shot)
  
  
  
-@@ -1608,8 +1608,7 @@
+@@ -1608,8 +1612,7 @@
  	var stance: = STANCE_STEADINESS[player.stance]
  	if (data.bipod and (player.stance == Player.Stance.PRONE or player.mounted)) or (_manned != null and data == _manned):
  		stance = BIPOD_STEADINESS
