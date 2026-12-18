@@ -979,3 +979,79 @@
  
  
  		for node in tree.get_nodes_in_group(HitInfo.GROUP):
+--- a/src/campaign/maps/granovia.gd
++++ b/src/campaign/maps/granovia.gd
+@@ -5,11 +5,6 @@
+ 
+ class_name Granovia
+ 
+-const LAYOUT_IDS: Array[StringName] = [
+-	&"western-gulf", &"eastern-delta", &"central-estuary", &"hooked-peninsula", 
+-	&"twin-southern-bays", &"diagonal-frontier", &"mountain-amphitheater", 
+-	&"broad-river-fan", &"offset-coastal-shelves", &"long-sheltered-sound", 
+-]
+ const LAYOUT_ROOT: = "res://assets/runtime/strategy/map/layouts/"
+ 
+ 
+@@ -43,14 +38,22 @@
+ 
+ 
+ static func has_layout(layout_id: StringName) -> bool:
+-	return layout_id == &"original" or layout_id in LAYOUT_IDS
++	if layout_id == &"original" or CampaignLayoutGenerator.is_generated(layout_id):
++		return true
++	var text: = String(layout_id)
++	if text.is_empty() or text.contains("/") or text.contains("\\") or text.contains(".."):
++		return false
++	return FileAccess.file_exists("%s%s/layout.json" % [LAYOUT_ROOT, text])
+ 
+ 
+ 
+ static func randomized(rng_seed: int) -> WorldMap:
++	if not CampaignLayoutGenerator.ENABLED:
++		return build()
+ 	var rng: = RandomNumberGenerator.new()
+ 	rng.seed = ("campaign-layout:%d" % rng_seed).hash()
+-	return build(LAYOUT_IDS[rng.randi_range(0, LAYOUT_IDS.size() - 1)])
++	var map_seed: = rng.randi_range(0, 0x7ffffffe)
++	return build(CampaignLayoutGenerator.layout_id_for(map_seed))
+ 
+ 
+ 
+@@ -99,7 +102,10 @@
+ 
+ 	for id: int in [PORT_ALRIN, HILL_712, DHAL_STRONGHOLD]:
+ 		map.provinces[id].fortified = true
+-	if layout_id != &"original" and not _apply_layout(map):
++	if CampaignLayoutGenerator.is_generated(layout_id):
++		if not CampaignLayoutGenerator.apply(map, layout_id):
++			return null
++	elif layout_id != &"original" and not _apply_layout(map):
+ 		return null
+ 	return map
+ 
+--- a/src/campaign/ui/strategy_art.gd
++++ b/src/campaign/ui/strategy_art.gd
+@@ -120,6 +120,11 @@
+ 
+ 
+ static func map_painting(layout_id: StringName = &"original") -> Texture2D:
++	if CampaignLayoutGenerator.is_generated(layout_id):
++		var layout: = CampaignLayoutGenerator.ensure(layout_id)
++		if layout.is_empty():
++			return null
++		return ImageTexture.create_from_image(layout["painting"])
+ 	var path: = MAP_PAINTING if layout_id == &"original" else MAP_LAYOUT % [layout_id, "painting"]
+ 	return load(path) as Texture2D if ResourceLoader.exists(path) else null
+ 
+@@ -131,6 +136,10 @@
+ 
+ 
+ static func map_mask(layout_id: StringName = &"original") -> Image:
++	if CampaignLayoutGenerator.is_generated(layout_id):
++		var layout: = CampaignLayoutGenerator.ensure(layout_id)
++		if not layout.is_empty():
++			return (layout["mask"] as Image).duplicate()
+ 	var path: = MAP_MASK if layout_id == &"original" else MAP_LAYOUT % [layout_id, "mask"]
+ 	return (load(path) as Texture2D).get_image()
+ 
