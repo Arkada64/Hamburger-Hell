@@ -1007,57 +1007,63 @@
  
  
  
- static func randomized(rng_seed: int) -> WorldMap:
+-static func randomized(rng_seed: int) -> WorldMap:
++static func randomized(rng_seed: int, province_count: = CampaignLayoutGenerator.BASE_PROVINCES) -> WorldMap:
 +	if not CampaignLayoutGenerator.ENABLED:
 +		return build()
  	var rng: = RandomNumberGenerator.new()
  	rng.seed = ("campaign-layout:%d" % rng_seed).hash()
 -	return build(LAYOUT_IDS[rng.randi_range(0, LAYOUT_IDS.size() - 1)])
 +	var map_seed: = rng.randi_range(0, 0x7ffffffe)
-+	return build(CampaignLayoutGenerator.layout_id_for(map_seed))
++	return build(CampaignLayoutGenerator.layout_id_for(map_seed, province_count))
  
  
  
-@@ -99,7 +102,10 @@
+@@ -99,7 +102,30 @@
  
  	for id: int in [PORT_ALRIN, HILL_712, DHAL_STRONGHOLD]:
  		map.provinces[id].fortified = true
 -	if layout_id != &"original" and not _apply_layout(map):
 +	if CampaignLayoutGenerator.is_generated(layout_id):
++		var layout: = CampaignLayoutGenerator.ensure(layout_id)
++		if layout.is_empty():
++			return null
++		for entry: Dictionary in layout.get("provinces", []):
++			var province: = Province.new()
++			province.id = map.provinces.size()
++			province.name = str(entry.get("name", "Province"))
++			province.region = int(entry.get("region", Province.Region.DELTA)) as Province.Region
++			province.income = int(entry.get("income", 5))
++			province.garrison = int(entry.get("garrison", 12))
++			province.owner = YELLOW
++			province.road = entry.get("road", false) == true
++			province.river = entry.get("river", false) == true
++			province.trail = entry.get("trail", false) == true
++			province.faction_home = int(entry.get("home", -1))
++			var terrain: Array = TERRAIN[province.region]
++			province.vegetation = terrain[0]
++			province.hills = terrain[1]
++			province.rockiness = terrain[2]
++			map.provinces.append(province)
 +		if not CampaignLayoutGenerator.apply(map, layout_id):
 +			return null
 +	elif layout_id != &"original" and not _apply_layout(map):
  		return null
  	return map
  
---- a/src/campaign/ui/strategy_art.gd
-+++ b/src/campaign/ui/strategy_art.gd
-@@ -120,6 +120,11 @@
- 
- 
- static func map_painting(layout_id: StringName = &"original") -> Texture2D:
-+	if CampaignLayoutGenerator.is_generated(layout_id):
-+		var layout: = CampaignLayoutGenerator.ensure(layout_id)
-+		if layout.is_empty():
-+			return null
-+		return ImageTexture.create_from_image(layout["painting"])
- 	var path: = MAP_PAINTING if layout_id == &"original" else MAP_LAYOUT % [layout_id, "painting"]
- 	return load(path) as Texture2D if ResourceLoader.exists(path) else null
- 
-@@ -131,6 +136,10 @@
- 
- 
- static func map_mask(layout_id: StringName = &"original") -> Image:
-+	if CampaignLayoutGenerator.is_generated(layout_id):
-+		var layout: = CampaignLayoutGenerator.ensure(layout_id)
-+		if not layout.is_empty():
-+			return (layout["mask"] as Image).duplicate()
- 	var path: = MAP_MASK if layout_id == &"original" else MAP_LAYOUT % [layout_id, "mask"]
- 	return (load(path) as Texture2D).get_image()
- 
 --- a/src/campaign/model/campaign.gd
 +++ b/src/campaign/model/campaign.gd
-@@ -236,14 +236,19 @@
+@@ -77,6 +77,9 @@
+ 
+ @export var squad_initialized: = false
+ 
++@export var allies: Array[CampaignAlly] = []
++@export var supported_ally: = -1
++
+ @export var attacked_turn: = -1
+ @export var difficulty: = Settings.Difficulty.NORMAL
+ @export var weather: = Outdoors.Weather.CLEAR
+@@ -236,14 +239,19 @@
  	campaign.player = player_faction
  	campaign.difficulty = level
  	campaign.rng_seed = rng_seed
@@ -1085,7 +1091,27 @@
  
  
  	for province in world.provinces:
-@@ -375,6 +380,10 @@
+@@ -265,6 +273,7 @@
+ 		var role: int = Roster.TEAM[i] if i < Roster.TEAM.size() else 0
+ 		Roster.recruit(campaign, rng, role if role in allowed else 0)
+ 	Army.keep_squad(campaign, campaign.army)
++	AllyFaction.setup(campaign)
+ 	campaign.journal.append(WAR_BEGINS)
+ 	return campaign
+ 
+@@ -363,6 +372,11 @@
+ 	for man in campaign.army:
+ 		if man == null or man.loadout == null:
+ 			return null
++	if CampaignLayoutGenerator.seed_of(campaign.map.layout_id) >= 0:
++		var pinned_old: = CampaignLayoutGenerator.pin(campaign.map.layout_id)
++		if pinned_old == &"":
++			return null
++		campaign.map.layout_id = pinned_old
+ 	var layout: = Granovia.build(campaign.map.layout_id)
+ 	if layout == null or campaign.map.provinces.size() != layout.provinces.size():
+ 		return null
+@@ -375,6 +389,10 @@
  		province.center = layout.provinces[id].center
  		province.neighbors.assign(layout.provinces[id].neighbors)
  		province.coast = layout.provinces[id].coast
@@ -1096,40 +1122,652 @@
  	campaign._retire_equipment()
  	Roster.repair_faces(campaign)
  	if not campaign.squad_initialized:
+@@ -390,6 +408,8 @@
+ 		campaign.editions = valid_editions
+ 	if campaign.editions.is_empty() or campaign.editions[-1].turn != campaign.turn:
+ 		NewspaperEditor.publish(campaign)
++	if campaign.allies.is_empty():
++		AllyFaction.setup(campaign)
+ 	campaign._save_path = path
+ 	campaign._on_file = true
+ 	campaign._fold_introductions(path)
+--- a/src/campaign/model/province.gd
++++ b/src/campaign/model/province.gd
+@@ -30,6 +30,9 @@
+ 
+ @export var garrison: = 0
+ 
++# Fixed home faction for extra generated locations, or -1 for none.
++@export var faction_home: = -1
++
+ 
+ @export var fortified: = false
+ 
+--- a/src/campaign/rules/turn_runner.gd
++++ b/src/campaign/rules/turn_runner.gd
+@@ -52,6 +52,7 @@
+ 	if campaign.opening_pending:
+ 		return []
+ 	SideMissions.expire(campaign)
++	AllyFaction.take_turn(campaign, rng)
+ 	AiFaction.settle_contests(campaign, rng)
+ 	for faction: Soldier.Faction in Soldier.Faction.values():
+ 		if faction != campaign.player:
+--- a/src/campaign/ui/campaign_map.gd
++++ b/src/campaign/ui/campaign_map.gd
+@@ -186,6 +186,7 @@
+ var _dice: = false
+ var _busy: = false
+ var _map: MapView
++var _map_scroll: ScrollContainer
+ var _side: SidePanel
+ var _advisor: AdvisorPanel
+ var _paper: Newspaper
+@@ -209,6 +210,12 @@
+ 
+ var _still: Control
+ 
++var _ally_panel: MenuPanel
++var _ally_pick: MenuSelector
++var _ally_target: GlyphText
++var _ally_button: OliveButton
++var _ally_index: = 0
++
+ 
+ const MODIFIER_KEYS: Array[int] = [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META, KEY_CAPSLOCK, KEY_NUMLOCK, KEY_SCROLLLOCK]
+ 
+@@ -402,16 +409,44 @@
+ 	_end_turn = _bar_button("END\nTURN", END_TURN_BUTTON, _end_turn_pressed)
+ 	_menu = _bar_button("", MENU_BUTTON, _open_game_menu)
+ 	_menu.badge = StrategyArt.glyph("menu")
++	_map_scroll = ScrollContainer.new()
++	_map_scroll.position = MAP_RECT.position
++	_map_scroll.size = MAP_RECT.size
++	_map_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
++	_map_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
++	_map_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
++	add_child(_map_scroll)
+ 	_map = MapView.new()
+-	_map.position = MAP_RECT.position
++	_map.position = Vector2.ZERO
+ 	_map.size = MAP_RECT.size
+-
+ 	_map.covered = [Rect2(ADVISOR.position - MAP_RECT.position, ADVISOR.size)]
+ 	_map.province_clicked.connect(_on_province_clicked)
+ 	_map.missed.connect(_let_go)
+ 	_map.attack_preview_finished.connect(_on_attack_preview_finished)
+ 	_map.takeovers_changed.connect(_share)
+-	add_child(_map)
++	_map_scroll.add_child(_map)
++	_ally_panel = MenuPanel.new()
++	_ally_panel.position = Vector2(76, 334)
++	_ally_panel.size = Vector2(360, 23)
++	_ally_panel.mouse_filter = Control.MOUSE_FILTER_STOP
++	_ally_panel.visible = false
++	add_child(_ally_panel)
++	_ally_pick = MenuSelector.new()
++	_ally_pick.arrow_gap = 0.0
++	_ally_pick.position = Vector2(4, 3)
++	_ally_pick.size = Vector2(126, 17)
++	_ally_pick.changed.connect(_change_ally)
++	_ally_panel.add_child(_ally_pick)
++	_ally_target = MenuStyle.label("", Rect2(132, 8, 130, 8), MenuStyle.DIM)
++	MenuStyle.content_face(_ally_target)
++	_ally_target.alignment = HORIZONTAL_ALIGNMENT_CENTER
++	_ally_panel.add_child(_ally_target)
++	_ally_button = OliveButton.new()
++	_ally_button.position = Vector2(263, 3)
++	_ally_button.size = Vector2(93, 17)
++	_ally_button.focus_mode = Control.FOCUS_NONE
++	_ally_button.pressed.connect(_ally_action)
++	_ally_panel.add_child(_ally_button)
+ 	_side = SidePanel.new()
+ 	_side.position = SIDE_RECT.position
+ 	_side.size = SIDE_RECT.size
+@@ -672,6 +707,7 @@
+ 	_map.dice = _dice
+ 	if _push_followed.is_empty():
+ 		_map.refresh()
++	_refresh_ally_panel()
+ 
+ 	if not _following and not JournalLog.collapsed and _map.arrows_cross(Rect2(_log.position - MAP_RECT.position, JournalLog.OPEN)):
+ 		_log.collapse()
+@@ -708,6 +744,76 @@
+ 
+ 
+ 
++func _change_ally(step: int) -> void :
++	if _campaign == null or _campaign.allies.is_empty():
++		return
++	_ally_index = posmod(_ally_index + step, _campaign.allies.size())
++	_refresh_ally_panel()
++
++
++func _selected_ally() -> CampaignAlly:
++	if _campaign == null or _campaign.allies.is_empty():
++		return null
++	_ally_index = clampi(_ally_index, 0, _campaign.allies.size() - 1)
++	return _campaign.allies[_ally_index]
++
++
++func _ally_action() -> void :
++	var ally: = _selected_ally()
++	if ally == null:
++		return
++	if _following and _campaign.coop and CoopSession.playing():
++		CoopSession.ask_ally(ally.id)
++	else:
++		_campaign.supported_ally = -1 if _campaign.supported_ally == ally.id else ally.id
++		UiSounds.play(UiSounds.Cue.CONFIRM)
++		_share()
++	_refresh_ally_panel()
++
++
++func _refresh_ally_panel() -> void :
++	if _ally_panel == null or _campaign == null:
++		return
++	if _campaign.allies.is_empty():
++		_ally_panel.visible = false
++		return
++	_ally_panel.visible = true
++	var ally: = _selected_ally()
++	if ally == null:
++		_ally_panel.visible = false
++		return
++	_ally_pick.value = ally.name
++	_ally_pick.editable = _campaign.allies.size() > 1
++	var target: = "NO TARGET"
++	if ally.target >= 0 and ally.target < _campaign.map.provinces.size():
++		target = _campaign.map.provinces[ally.target].name.to_upper()
++	var owner: = -1
++	if _campaign.coop and CoopSession.playing():
++		owner = CoopSession.ally_owner(ally.id)
++	if _following and _campaign.coop and CoopSession.playing():
++		if owner == CoopSession.own_seat():
++			_ally_target.text = "YOUR COMMAND: %s" % target
++			_ally_button.caption = "COMMANDING"
++			_ally_button.disabled = true
++		elif owner > 0:
++			_ally_target.text = "PLAYER %d COMMANDS" % owner
++			_ally_button.caption = "TAKE COMMAND"
++			_ally_button.disabled = true
++		else:
++			_ally_target.text = "TARGET: %s" % target
++			_ally_button.caption = "TAKE COMMAND"
++			_ally_button.disabled = false
++	else:
++		if owner > 0:
++			_ally_target.text = "TARGET: %s (P%d)" % [target, owner]
++		else:
++			_ally_target.text = "TARGET: %s" % target
++		var supported: = _campaign.supported_ally == ally.id
++		_ally_button.caption = "SUPPORTED" if supported else "SUPPORT ALLY"
++		_ally_button.disabled = false
++	_ally_button.selected = _campaign.supported_ally == ally.id and not (_following and _campaign.coop)
++
++
+ func _show_players() -> void :
+ 	var shown: = _campaign.coop and CoopSession.in_room()
+ 	_players.visible = shown
+@@ -718,6 +824,8 @@
+ 	_map.covered = [Rect2(ADVISOR.position - MAP_RECT.position, ADVISOR.size)]
+ 	if shown:
+ 		_map.covered.append(Rect2(_players.position - MAP_RECT.position, _players.size))
++	if _ally_panel != null and _ally_panel.visible:
++		_map.covered.append(Rect2(_ally_panel.position - MAP_RECT.position, _ally_panel.size))
+ 
+ 
+ 
+@@ -829,6 +937,8 @@
+ 	add_child(_card)
+ 	_host_pointer = CoopPointer.new()
+ 	add_child(_host_pointer)
++	if _ally_panel != null:
++		move_child(_ally_panel, -1)
+ 
+ 	_carry_icon.reparent(_host_pointer, false)
+ 	_carry_icon.z_index = 0
+@@ -934,7 +1044,7 @@
+ 		_drawn_controls(self, drawn)
+ 		over = _click_lands(drawn, at)
+ 	if over == _map:
+-		_map._hover(_map._province_at(at - _map.position))
++		_map._hover(_map._province_at(at - MAP_RECT.position + _map_scroll_offset()))
+ 	else:
+ 		_map._hover(-1)
+ 	if not refresh and over == _host_hover:
+@@ -2508,11 +2618,16 @@
+ 
+ 
+ 
++func _map_scroll_offset() -> Vector2:
++	return Vector2(_map_scroll.scroll_horizontal, _map_scroll.scroll_vertical)
++
++
+ func _pad_targets(part: Part) -> Dictionary:
+ 	var targets: Dictionary = {}
+ 	if part == Part.MAP:
++		var offset: = _map_scroll_offset()
+ 		for province: Province in _campaign.map.provinces:
+-			targets[province.id] = MAP_RECT.position + _map.province_point(province.id)
++			targets[province.id] = MAP_RECT.position + _map.province_point(province.id) - offset
+ 		if _advisor.is_visible_in_tree() and not _following:
+ 			targets[_advisor] = ADVISOR.get_center()
+ 		return targets
+@@ -2535,7 +2650,7 @@
+ 	if part == Part.MAP:
+ 		if targets.has(_advisor) and ADVISOR.has_point(point):
+ 			return _advisor
+-		var id: = _map._province_at(point - MAP_RECT.position)
++		var id: = _map._province_at(point - MAP_RECT.position + _map_scroll_offset())
+ 		return id if targets.has(id) else null
+ 	for control: Variant in targets:
+ 		if (control as Control).get_global_rect().has_point(point):
 --- a/src/campaign/ui/campaign_start.gd
 +++ b/src/campaign/ui/campaign_start.gd
-@@ -330,8 +330,18 @@
+@@ -32,6 +32,13 @@
+ const DIFFICULTY_LABEL: = Rect2(248, 312, 144, 14)
+ const DIFFICULTY: = Rect2(248, 326, 144, 25)
+ const DIFFICULTY_COLORS: Array[Color] = [Color.LIGHT_SKY_BLUE, MenuStyle.ACCENT, MenuStyle.RED]
++const MAP_MODE: = Rect2(140, 326, 100, 25)
++const PROVINCE_COUNT: = Rect2(398, 326, 62, 25)
++const MAP_MODES: Array[String] = ["ORIGINAL", "GENERATED"]
++const GENERATED: = 1
++
++static var chosen_mode: = GENERATED
++static var chosen_provinces: = 20
+ 
+ 
+ class Caption extends Control:
+@@ -57,6 +64,8 @@
+ var _start_button: OliveButton
+ var _back_button: OliveButton
+ var _difficulty: MenuSelector
++var _map_mode: MenuSelector
++var _provinces: MenuSelector
+ var _instruction: GlyphText
+ var _flash_tween: Tween
+ 
+@@ -108,6 +117,21 @@
+ 	_difficulty.size = DIFFICULTY.size
+ 	_difficulty.changed.connect(_change_difficulty)
+ 	add_child(_difficulty)
++	_map_mode = MenuSelector.new()
++	_map_mode.arrow_gap = 0.0
++	_map_mode.accessibility_name = "MAP"
++	_map_mode.position = MAP_MODE.position
++	_map_mode.size = MAP_MODE.size
++	_map_mode.changed.connect(_change_map_mode)
++	add_child(_map_mode)
++	_provinces = MenuSelector.new()
++	_provinces.arrow_gap = 0.0
++	_provinces.accessibility_name = "PROVINCES"
++	_provinces.position = PROVINCE_COUNT.position
++	_provinces.size = PROVINCE_COUNT.size
++	_provinces.changed.connect(_change_provinces)
++	add_child(_provinces)
++	_show_map_choices()
+ 	_show_difficulty()
+ 	_refresh()
+ 	_leaders[0].grab_focus()
+@@ -238,6 +262,8 @@
+ 	_start_button.caption = "CONTINUE" if available else "COMING SOON"
+ 	_back_button.disabled = _busy
+ 	_difficulty.editable = not _busy
++	_map_mode.editable = not _busy
++	_provinces.editable = not _busy and chosen_mode == GENERATED
+ 	_start_button.tip = "" if available else "This campaign is not available yet."
+ 	_start_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
+ 	var footer: = _start_button if available else _back_button
+@@ -263,6 +289,10 @@
+ 	_difficulty.focus_neighbor_bottom = footer.get_path()
+ 	_difficulty.focus_previous = _leaders[-1].get_path()
+ 	_difficulty.focus_next = footer.get_path()
++	_map_mode.focus_neighbor_top = _leaders[_faction].get_path()
++	_map_mode.focus_neighbor_bottom = footer.get_path()
++	_provinces.focus_neighbor_top = _leaders[_faction].get_path()
++	_provinces.focus_neighbor_bottom = footer.get_path()
+ 	_back_button.focus_neighbor_top = _difficulty.get_path()
+ 	_back_button.focus_neighbor_bottom = _leaders[_faction].get_path()
+ 	_back_button.focus_neighbor_left = footer.get_path()
+@@ -284,6 +314,34 @@
+ 	_show_difficulty()
+ 
+ 
++func _change_map_mode(step: int) -> void :
++	if _busy:
++		return
++	chosen_mode = posmod(chosen_mode + step, MAP_MODES.size())
++	_show_map_choices()
++	_refresh()
++
++
++func _change_provinces(step: int) -> void :
++	if _busy or chosen_mode != GENERATED:
++		return
++	var counts: = LocationCatalog.PROVINCE_COUNTS
++	var at: = counts.find(chosen_provinces)
++	if at < 0:
++		at = counts.find(12)
++	chosen_provinces = counts[posmod(at + step, counts.size())]
++	_show_map_choices()
++
++
++func _show_map_choices() -> void :
++	if _map_mode == null:
++		return
++	_map_mode.value = MAP_MODES[chosen_mode]
++	_provinces.value = "%d PROV" % chosen_provinces
++	_provinces.editable = not _busy and chosen_mode == GENERATED
++	_provinces.modulate = Color.WHITE if chosen_mode == GENERATED else Color(1, 1, 1, 0.45)
++
++
+ func _show_difficulty() -> void :
+ 	_difficulty.value = Settings.NAMES[Settings.difficulty]
+ 	_difficulty.value_tint = DIFFICULTY_COLORS[Settings.difficulty]
+@@ -330,9 +388,35 @@
  
  
  
 -static func begin(faction: Soldier.Faction, path: String) -> Campaign:
 -	var rng_seed: = randi()
-+static func begin(faction: Soldier.Faction, path: String, seed_value: = -1) -> Campaign:
+-	var campaign: = Campaign.begin(Granovia.randomized(rng_seed), faction, Settings.difficulty, rng_seed)
++static func begin(faction: Soldier.Faction, path: String, seed_value: = -1,
++		map_mode: = -1, province_count: = -1) -> Campaign:
 +	var rng_seed: = seed_value
-+	if rng_seed < 0:
-+		if CoopSession.playing() and not CoopSession.hosting():
++	var mode: = map_mode
++	var count: = province_count
++	if CoopSession.playing() and not CoopSession.hosting():
++		if rng_seed < 0:
 +			rng_seed = CoopSession.host_seed()
 +			if rng_seed < 0:
 +				push_warning("Co-op guest has no host campaign seed.")
 +				return null
-+		else:
++		if mode < 0:
++			mode = 0 if CoopSession.host_original() else 1
++		if count < 0:
++			count = CoopSession.host_provinces()
++	else:
++		if rng_seed < 0:
 +			rng_seed = randi()
++		if mode < 0:
++			mode = chosen_mode
++		if count < 0:
++			count = chosen_provinces
 +	if CoopSession.hosting():
 +		CoopSession.share_seed(rng_seed)
- 	var campaign: = Campaign.begin(Granovia.randomized(rng_seed), faction, Settings.difficulty, rng_seed)
++		CoopSession.share_campaign_options(mode == 0, count)
++	var world: WorldMap = Granovia.build() if mode == 0 else Granovia.randomized(rng_seed, count)
++	if world == null:
++		return null
++	var campaign: = Campaign.begin(world, faction, Settings.difficulty, rng_seed)
  
  
+ 	campaign.coop = is_instance_valid(CoopSession.current)
+--- a/src/campaign/ui/map_view.gd
++++ b/src/campaign/ui/map_view.gd
+@@ -39,11 +39,12 @@
+ const SCALE: = Granovia.CENTER_SCALE
+ const ORIGIN: = Granovia.CENTER_ORIGIN
+ 
+-const MAP_RECT: = Rect2(0, 0, 440, 328)
++const DEFAULT_RECT: = Rect2(0, 0, 440, 328)
++var map_rect: Rect2 = DEFAULT_RECT
+ 
+ 
+ const WATER: = 255
+-const PROVINCES: = 12
++const MAX_PROVINCES: = 40
+ const CARDINALS: Array[Vector2i] = [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]
+ 
+ 
+@@ -187,6 +188,7 @@
+ var _painting: Texture2D
+ var _painting_override: = false
+ var _layout_id: StringName = &""
++var _board: ColorRect
+ var _overlay: ShaderMaterial
+ var _labels: Control
+ 
+@@ -257,13 +259,13 @@
+ 		_overlay.set_shader_parameter("sea_step", SEA_STEP)
+ 
+ 
+-	var board: = ColorRect.new()
+-	board.show_behind_parent = true
+-	board.mouse_filter = Control.MOUSE_FILTER_IGNORE
+-	board.position = MAP_RECT.position
+-	board.size = MAP_RECT.size
+-	board.material = _overlay
+-	add_child(board)
++	_board = ColorRect.new()
++	_board.show_behind_parent = true
++	_board.mouse_filter = Control.MOUSE_FILTER_IGNORE
++	_board.position = map_rect.position
++	_board.size = map_rect.size
++	_board.material = _overlay
++	add_child(_board)
+ 	_labels = Control.new()
+ 	_labels.mouse_filter = Control.MOUSE_FILTER_IGNORE
+ 	add_child(_labels)
+@@ -492,14 +494,14 @@
+ 
+ func _shade() -> void :
+ 	var owners: = PackedInt32Array()
+-	owners.resize(PROVINCES)
++	owners.resize(MAX_PROVINCES)
+ 	owners.fill(Province.NO_OWNER)
+ 	var contesters: = owners.duplicate()
+ 	var regions: = PackedInt32Array()
+-	regions.resize(PROVINCES)
++	regions.resize(MAX_PROVINCES)
+ 	var rims: = regions.duplicate()
+ 	var dimmed: Array[bool] = []
+-	dimmed.resize(PROVINCES)
++	dimmed.resize(MAX_PROVINCES)
+ 	if campaign != null:
+ 		for province in campaign.map.provinces:
+ 			owners[province.id] = province.owner
+@@ -527,6 +529,12 @@
+ 	var mask: = StrategyArt.map_mask(layout_id)
+ 	mask.convert(Image.FORMAT_L8)
+ 	_ids = mask.get_data()
++	map_rect = Rect2(Vector2.ZERO, Vector2(mask.get_width(), mask.get_height()))
++	if _board != null:
++		_board.position = map_rect.position
++		_board.size = map_rect.size
++	size = map_rect.size
++	custom_minimum_size = map_rect.size
+ 	_overlay.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
+ 	if not _painting_override:
+ 		_painting = StrategyArt.map_painting(layout_id)
+@@ -540,7 +548,7 @@
+ 	_overlay.set_shader_parameter("hovered", -1)
+ 	_takeover = 1.0
+ 	var old: = PackedInt32Array()
+-	old.resize(PROVINCES)
++	old.resize(MAX_PROVINCES)
+ 	old.fill(NO_CHANGE)
+ 	_overlay.set_shader_parameter("old_owners", old)
+ 	_show_painting()
+@@ -587,6 +595,10 @@
+ 		marks["three_way"] = Vector2(MARK_OFFSET.x, - MARK_OFFSET.y)
+ 	if province.contest_by != Province.NO_OWNER:
+ 		marks["contested"] = MARK_OFFSET
++	for ally in campaign.allies:
++		if ally != null and ally.target == province.id:
++			marks["sword"] = Vector2(0, - MARK_OFFSET.y) if marks.has("three_way") else Vector2(MARK_OFFSET.x, - MARK_OFFSET.y)
++			break
+ 	return marks
+ 
+ 
+@@ -622,8 +634,8 @@
+ 	var from: = Orders.origin(campaign, picked)
+ 	if from == Province.NO_OWNER:
+ 		var point: = province_point(picked)
+-		var approach: = point + Vector2(80 if point.x < MAP_RECT.get_center().x else -80, 
+-			60 if point.y < MAP_RECT.get_center().y else -60)
++		var approach: = point + Vector2(80 if point.x < map_rect.get_center().x else -80, 
++			60 if point.y < map_rect.get_center().y else -60)
+ 		return _lay_arrow(approach, [], -1, picked, ATTACK_RING)
+ 	var counter: = _counter_rect(province_point(from))
+ 	return _lay_arrow(counter.get_center(), [counter.grow(2)], from, picked, ATTACK_RING)
+@@ -656,7 +668,7 @@
+ 				var arc: = _trim(_arc(from, end, side * bow * distance), tail, stops)
+ 				var astray: = 0
+ 				for point in arc:
+-					astray += int( not MAP_RECT.has_point(point))
++					astray += int( not map_rect.has_point(point))
+ 				var lengths: = _lengths(arc)
+ 				var short: = lengths[-1] < ARROW_LEAST
+ 				var middle: = arc[floori((arc.size() - 1) / 2.0)]
+@@ -866,7 +878,7 @@
+ 		while reach <= LANDING_REACH:
+ 			var spot: = (at + line * reach).round()
+ 			var box: = Rect2(spot - Vector2.ONE * (BOAT / 2 + 1), Vector2.ONE * (BOAT + 2))
+-			if MAP_RECT.encloses(box) and not covered.any( func(hidden: Rect2) -> bool: return box.intersects(hidden))\
++			if map_rect.encloses(box) and not covered.any( func(hidden: Rect2) -> bool: return box.intersects(hidden))\
+ 			and _free_run(spot, at, stops) >= BOAT / 2 + ARROW_ROOM\
+ 			and _ground(box, WATER) == int(box.get_area()) and _clear_between(spot, at, id):
+ 				return spot
+@@ -889,7 +901,7 @@
+ 	if _sea_ids.is_empty():
+ 		_sea_ids = _open_sea()
+ 	var at: = province_point(id)
+-	var width: = int(MAP_RECT.size.x)
++	var width: = int(map_rect.size.x)
+ 	var best: = at
+ 	var nearest: = INF
+ 	for i in _ids.size():
+@@ -911,8 +923,8 @@
+ func _open_sea() -> PackedByteArray:
+ 	var sea: = PackedByteArray()
+ 	sea.resize(_ids.size())
+-	var width: = int(MAP_RECT.size.x)
+-	var height: = int(MAP_RECT.size.y)
++	var width: = int(map_rect.size.x)
++	var height: = int(map_rect.size.y)
+ 	var queue: Array[int] = []
+ 	for index in _ids.size():
+ 		if index >= width and index < _ids.size() - width\
+@@ -1046,7 +1058,7 @@
+ 		return
+ 	if _reaches.is_empty():
+ 		_reaches.resize(campaign.map.provinces.size())
+-		var width: = int(MAP_RECT.size.x)
++		var width: = int(map_rect.size.x)
+ 		for i in _ids.size():
+ 			var id: = _ids[i]
+ 			if id < _reaches.size():
+@@ -1105,9 +1117,9 @@
+ 
+ 
+ func _id_at(point: Vector2) -> int:
+-	if not MAP_RECT.has_point(point):
++	if not map_rect.has_point(point):
+ 		return WATER
+-	return _ids[int(point.y) * int(MAP_RECT.size.x) + int(point.x)]
++	return _ids[int(point.y) * int(map_rect.size.x) + int(point.x)]
+ 
+ 
+ 
+@@ -1175,18 +1187,18 @@
+ 
+ 
+ func _ground(rect: Rect2, id: int) -> int:
+-	var area: = Rect2i(rect).intersection(Rect2i(MAP_RECT))
++	var area: = Rect2i(rect).intersection(Rect2i(map_rect))
+ 	var count: = 0
+ 	for y in range(area.position.y, area.end.y):
+ 		for x in range(area.position.x, area.end.x):
+-			count += int(_ids[y * int(MAP_RECT.size.x) + x] == id)
++			count += int(_ids[y * int(map_rect.size.x) + x] == id)
+ 	return count
+ 
+ 
+ 
+ func _on_land(rect: Rect2) -> bool:
+ 	var area: = rect.grow(1)
+-	return MAP_RECT.encloses(area) and _ground(area, WATER) == 0
++	return map_rect.encloses(area) and _ground(area, WATER) == 0
+ 
+ 
+ 
+@@ -1201,7 +1213,7 @@
+ 
+ func _centered(text: String, x: float, y: float) -> Rect2:
+ 	var width: = text.length() * 8 * NAME_SCALE
+-	return Rect2(clampf(x - width / 2, 1, MAP_RECT.end.x - 1 - width), y, width, 8 * NAME_SCALE)
++	return Rect2(clampf(x - width / 2, 1, map_rect.end.x - 1 - width), y, width, 8 * NAME_SCALE)
+ 
+ 
+ 
+--- a/src/campaign/ui/strategy_art.gd
++++ b/src/campaign/ui/strategy_art.gd
+@@ -120,6 +120,11 @@
+ 
+ 
+ static func map_painting(layout_id: StringName = &"original") -> Texture2D:
++	if CampaignLayoutGenerator.is_generated(layout_id):
++		var layout: = CampaignLayoutGenerator.ensure(layout_id)
++		if layout.is_empty():
++			return null
++		return ImageTexture.create_from_image(layout["painting"])
+ 	var path: = MAP_PAINTING if layout_id == &"original" else MAP_LAYOUT % [layout_id, "painting"]
+ 	return load(path) as Texture2D if ResourceLoader.exists(path) else null
+ 
+@@ -131,6 +136,10 @@
+ 
+ 
+ static func map_mask(layout_id: StringName = &"original") -> Image:
++	if CampaignLayoutGenerator.is_generated(layout_id):
++		var layout: = CampaignLayoutGenerator.ensure(layout_id)
++		if not layout.is_empty():
++			return (layout["mask"] as Image).duplicate()
+ 	var path: = MAP_MASK if layout_id == &"original" else MAP_LAYOUT % [layout_id, "mask"]
+ 	return (load(path) as Texture2D).get_image()
+ 
+--- a/src/coop/coop_codec.gd
++++ b/src/coop/coop_codec.gd
+@@ -111,7 +111,7 @@
+ 	if not _owned.is_empty():
+ 		return
+ 	var owned: Array[Script] = [Campaign, WorldMap, Province, FactionState, Man, Loadout, Pouch, BattleOrder, 
+-		SideMissionOffer, NewspaperEdition, CampaignRecord]
++		SideMissionOffer, NewspaperEdition, CampaignRecord, CampaignAlly]
+ 	for script in owned:
+ 		_owned[script.get_global_name()] = script
+ 	_catalog = [RoleData, WeaponData, GrenadeData, ItemData]
 --- a/src/coop/coop_session.gd
 +++ b/src/coop/coop_session.gd
-@@ -144,6 +144,7 @@
+@@ -63,7 +63,7 @@
+ 
+ 
+ 
+-enum Message{HELLO, PLAYERS, CAMPAIGN, VIEW, CLAIM, TRAP, RIDE, POINTER, RULES, READY, NOTICE, SCORES, LOAD, KIT, MAP_REQUEST, MAP_PART}
++enum Message{HELLO, PLAYERS, CAMPAIGN, VIEW, CLAIM, TRAP, RIDE, POINTER, RULES, READY, NOTICE, SCORES, LOAD, KIT, MAP_REQUEST, MAP_PART, ALLY}
+ 
+ enum Plays{CAMPAIGN, QUICK_PLAY, CUSTOM}
+ 
+@@ -128,6 +128,7 @@
+ var ready_seats: Array[int] = []
+ 
+ var claims: Dictionary[int, Man] = {}
++var ally_claims: Dictionary[int, int] = {}
+ 
+ 
+ 
+@@ -144,6 +145,9 @@
  
  
  var faction: = Soldier.Faction.US
 +var campaign_seed: = -1
++var campaign_original: = false
++var campaign_provinces: = 20
  
  
  
-@@ -255,6 +256,18 @@
+@@ -255,6 +259,60 @@
  	return current.link.my_seat if playing() else 0
  
  
@@ -1137,7 +1775,29 @@
 +	return current.campaign_seed if is_instance_valid(current) else -1
 +
 +
-+static func share_seed(seed_value: int) -> void:
++static func host_original() -> bool:
++	return current.campaign_original if is_instance_valid(current) else false
++
++
++static func host_provinces() -> int:
++	return current.campaign_provinces if is_instance_valid(current) else 20
++
++
++static func ask_ally(ally_id: int) -> void :
++	if is_instance_valid(current) and not current.link.hosting and current.link.state == CoopLink.State.MATCHED:
++		current.link.send(message(Message.ALLY, ally_id))
++
++
++static func ally_owner(ally_id: int) -> int:
++	if not is_instance_valid(current):
++		return -1
++	for seat: int in current.ally_claims:
++		if current.ally_claims[seat] == ally_id:
++			return seat
++	return -1
++
++
++static func share_seed(seed_value: int) -> void :
 +	if hosting() and seed_value >= 0:
 +		current.campaign_seed = seed_value
 +		current._stale = true
@@ -1145,44 +1805,203 @@
 +		current._send_changes()
 +
 +
++static func share_campaign_options(original: bool, provinces: int) -> void :
++	if hosting():
++		current.campaign_original = original
++		current.campaign_provinces = clampi(provinces,
++			LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
++		current._stale = true
++		current._wait = 0.0
++		current._send_changes()
++
++
++static func choose_campaign_options(original: bool, provinces: int) -> void :
++	if hosting():
++		current.campaign_original = original
++		current.campaign_provinces = clampi(provinces,
++			LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
++		current._stale = true
++		current._wait = 0.0
++		current.rules_changed.emit()
++
++
  
  
  
-@@ -601,6 +614,7 @@
+@@ -593,6 +651,7 @@
+ 	code = ""
+ 	names.clear()
+ 	claims.clear()
++	ally_claims.clear()
+ 	scores.clear()
+ 	view = {}
+ 	_ride = []
+@@ -601,6 +660,9 @@
  	plays = Plays.CAMPAIGN
  	custom = CoopRoomMap.new()
  	faction = Soldier.Faction.US
 +	campaign_seed = -1
++	campaign_original = false
++	campaign_provinces = 20
  	reconnecting = false
  	handed = false
  	_campaign = null
-@@ -626,6 +640,7 @@
+@@ -626,6 +688,10 @@
  
  func _room_opened(opened: String) -> void :
  	code = opened
 +	campaign_seed = -1
++	campaign_original = false
++	campaign_provinces = 20
++	ally_claims.clear()
  	names = {CoopLink.HOST: Settings.player_name}
  	_known.clear()
  	_owed.clear()
-@@ -895,7 +910,10 @@
+@@ -671,6 +737,7 @@
+ 	_owed.erase(seat)
+ 	names.erase(seat)
+ 	claims.erase(seat)
++	ally_claims.erase(seat)
+ 	scores.erase(seat)
+ 	ready_seats.erase(seat)
+ 	_stale = true
+@@ -895,7 +962,12 @@
  		return false
  	if not _send(Message.SCORES, scores):
  		return false
 -	if not _send(Message.RULES, {"friendly_fire": friendly_fire}):
-+	var rules: = {"friendly_fire": friendly_fire}
++	var rules: = {"friendly_fire": friendly_fire,
++		"original": campaign_original, "provinces": campaign_provinces,
++		"allies": ally_claims}
 +	if campaign_seed >= 0:
 +		rules["seed"] = campaign_seed
 +	if not _send(Message.RULES, rules):
  		return false
  	if not _send(Message.READY, {"seats": ready_seats}):
  		return false
-@@ -1048,6 +1066,9 @@
+@@ -991,6 +1063,14 @@
+ 		and CoopClaims.claim(Army.squad(_campaign), claims, seat, _campaign.army[place]):
+ 			_stale = true
+ 			players_changed.emit()
++	elif kind == Message.ALLY and payload is int and _campaign != null:
++		var ally_id: int = payload
++		var valid: bool = ally_id >= 0 and ally_id < _campaign.allies.size()
++		var free: bool = not ally_claims.values().has(ally_id) or int(ally_claims.get(seat, -1)) == ally_id
++		if valid and free:
++			ally_claims[seat] = ally_id
++			_stale = true
++			players_changed.emit()
+ 	elif kind == Message.TRAP and payload is Dictionary and CoopCodec.plain(payload):
+ 		trap_asked.emit(seat, payload)
+ 	elif kind == Message.KIT and payload is Dictionary and payload.get("slot") is int and payload.get("item") is String:
+@@ -1048,6 +1128,25 @@
  			var on: Variant = sent.get("friendly_fire")
  			if on is bool:
  				friendly_fire = on
 +			var shared_seed: Variant = sent.get("seed")
 +			if shared_seed is int and shared_seed >= 0:
 +				campaign_seed = shared_seed
++			var original: Variant = sent.get("original")
++			if original is bool:
++				campaign_original = original
++			var provinces: Variant = sent.get("provinces")
++			if provinces is int:
++				campaign_provinces = clampi(provinces,
++					LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
++			var allies: Variant = sent.get("allies")
++			if allies is Dictionary:
++				ally_claims.clear()
++				for seat: Variant in allies:
++					var ally: Variant = allies[seat]
++					if seat is int and seat > CoopLink.HOST and ally is int and ally >= 0:
++						ally_claims[seat] = ally
++				players_changed.emit()
++			rules_changed.emit()
  		Message.READY:
  
  			var seats: Variant = sent.get("seats")
+--- a/src/menu/coop_screen.gd
++++ b/src/menu/coop_screen.gd
+@@ -316,6 +316,8 @@
+ var _faction: MenuSelector
+ var _difficulty: MenuSelector
+ var _friendly_fire: MenuSelector
++var _campaign_map: MenuSelector
++var _campaign_provinces: MenuSelector
+ 
+ 
+ var _battle: MenuSelector
+@@ -725,6 +727,10 @@
+ 		_faction = _add_pick("FACTION", SEATS_TOP + SEAT_STEP, _step_faction)
+ 	_difficulty = _add_pick("DIFFICULTY", SEATS_TOP + 2 * SEAT_STEP, _step_difficulty)
+ 	_friendly_fire = _add_pick("FRIENDLY FIRE", SEATS_TOP + 3 * SEAT_STEP, _step_friendly_fire)
++	if not quick and not custom:
++		var map_top: = ROOM.position.y + LOBBY_CODE + 4
++		_campaign_map = _add_pick("MAP", map_top, _step_campaign_map)
++		_campaign_provinces = _add_pick("PROVINCES", map_top + PICK, _step_campaign_provinces)
+ 	_tell_pick()
+ 	_show_pick()
+ 	_show_rules()
+@@ -750,12 +756,15 @@
+ 	var picks: Array[Control] = [_battle if quick else _faction, _difficulty, _friendly_fire]
+ 	if custom:
+ 		picks[0] = _configure
++	elif _campaign_map != null:
++		picks.append(_campaign_map)
++		picks.append(_campaign_provinces)
+ 	var first: = foot[-2] if update else _start
+ 	for i in picks.size():
+ 		picks[i].focus_neighbor_top = picks[maxi(i - 1, 0)].get_path()
+ 		picks[i].focus_neighbor_bottom = (picks[i + 1] if i + 1 < picks.size() else first).get_path()
+ 	for button in foot:
+-		button.focus_neighbor_top = _friendly_fire.get_path()
++		button.focus_neighbor_top = picks[-1].get_path()
+ 	if _map_picker != null:
+ 		return
+ 
+@@ -846,11 +855,36 @@
+ 	_session.friendly_fire = not _session.friendly_fire
+ 
+ 
++func _step_campaign_map(_step: int) -> void :
++	if _busy or not CoopSession.hosting():
++		return
++	CoopSession.choose_campaign_options(not _session.campaign_original, _session.campaign_provinces)
++	_show_rules()
++
++
++func _step_campaign_provinces(step: int) -> void :
++	if _busy or not CoopSession.hosting() or _session.campaign_original:
++		return
++	var counts: = LocationCatalog.PROVINCE_COUNTS
++	var at: = counts.find(_session.campaign_provinces)
++	if at < 0:
++		at = counts.find(20)
++	CoopSession.choose_campaign_options(false, counts[posmod(at + step, counts.size())])
++	_show_rules()
++
++
+ 
+ 
+ func _show_rules() -> void :
+ 	if _friendly_fire != null:
+ 		_friendly_fire.value = "ON" if _session.friendly_fire else "OFF"
++	if _campaign_map != null:
++		_campaign_map.value = "ORIGINAL" if _session.campaign_original else "GENERATED"
++		_campaign_map.editable = not _busy and CoopSession.hosting()
++	if _campaign_provinces != null:
++		_campaign_provinces.value = "%d PROV" % _session.campaign_provinces
++		_campaign_provinces.editable = not _busy and CoopSession.hosting() and not _session.campaign_original
++		_campaign_provinces.modulate = Color.WHITE if not _session.campaign_original else Color(1, 1, 1, 0.45)
+ 
+ 
+ 
+@@ -1180,6 +1214,8 @@
+ 		_title.text = HEADINGS[_session.plays]
+ 	_faction = null
+ 	_battle = null
++	_campaign_map = null
++	_campaign_provinces = null
+ 	_configure = null
+ 	_map_title = null
+ 	_difficulty = null

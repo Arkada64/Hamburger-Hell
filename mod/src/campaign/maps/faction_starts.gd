@@ -75,7 +75,51 @@ static func apply(world: WorldMap, player_faction: Soldier.Faction, rng_seed: in
 				fixed[SAROON] = Soldier.Faction.GPA
 			else:
 				fixed[anchors[rng.randi_range(0, anchors.size() - 1)]] = Soldier.Faction.GPA
+	# Extra generated locations with a fixed home join that faction first.
+	for province in world.provinces:
+		if province.id >= 12 and province.faction_home >= 0\
+		and province.faction_home < Soldier.Faction.size():
+			fixed[province.id] = province.faction_home as Soldier.Faction
+	_fit_targets(world, fixed, targets)
 	_assign(world, fixed, targets, rng)
+
+
+static func _fit_targets(world: WorldMap, fixed: Dictionary[int, Soldier.Faction],
+		targets: Dictionary[int, int]) -> void:
+	var counts: Dictionary[int, int] = {}
+	for faction: Soldier.Faction in Soldier.Faction.values():
+		counts[faction] = 0
+	for id: int in fixed:
+		var faction: Soldier.Faction = fixed[id]
+		counts[faction] = counts.get(faction, 0) + 1
+	for faction: Soldier.Faction in Soldier.Faction.values():
+		targets[faction] = maxi(targets.get(faction, 0), counts[faction])
+	var total: = world.provinces.size()
+	var sum: = 0
+	for faction: Soldier.Faction in Soldier.Faction.values():
+		sum += targets[faction]
+	while sum > total:
+		var best: Soldier.Faction = Soldier.Faction.GPA
+		var room: = -1
+		for faction: Soldier.Faction in Soldier.Faction.values():
+			var free: = targets[faction] - counts[faction]
+			if free > room:
+				room = free
+				best = faction
+		if room <= 0:
+			break
+		targets[best] -= 1
+		sum -= 1
+	while sum < total:
+		var best: Soldier.Faction = Soldier.Faction.GPA
+		var least: = 1.0
+		for faction: Soldier.Faction in Soldier.Faction.values():
+			var ratio: = targets[faction] / float(maxi(1, counts[faction] + 1))
+			if ratio < least:
+				least = ratio
+				best = faction
+		targets[best] += 1
+		sum += 1
 
 
 static func _assign(world: WorldMap, fixed: Dictionary[int, Soldier.Faction],
