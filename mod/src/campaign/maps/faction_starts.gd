@@ -76,9 +76,12 @@ static func apply(world: WorldMap, player_faction: Soldier.Faction, rng_seed: in
 			else:
 				fixed[anchors[rng.randi_range(0, anchors.size() - 1)]] = Soldier.Faction.GPA
 	# Extra generated locations with a fixed home join that faction first.
+	# The player faction starts with no free home territory: on generated maps
+	# the US campaign still begins with the first province it takes over.
 	for province in world.provinces:
 		if province.id >= 12 and province.faction_home >= 0\
-		and province.faction_home < Soldier.Faction.size():
+		and province.faction_home < Soldier.Faction.size()\
+		and province.faction_home != int(player_faction):
 			fixed[province.id] = province.faction_home as Soldier.Faction
 	_fit_targets(world, fixed, targets)
 	_assign(world, fixed, targets, rng)

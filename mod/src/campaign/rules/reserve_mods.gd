@@ -12,6 +12,17 @@ const ENEMY_EXTRA_CHANCE: Array[float] = [0.0, 0.22, 0.38, 0.52]
 const ENEMY_EXTRA_SHARE: Array[float] = [0.0, 0.05, 0.08, 0.11]
 const ENEMY_EXTRA_MAX: Array[int] = [0, 2, 4, 5]
 
+# Campaign "enemy extras" setting. It scales the extra enemy roll and cap.
+# Chances stay below 100% at every level.
+const ENEMY_SIZE_NAMES: Array[String] = ["NORMAL", "LARGE", "HUGE"]
+const ENEMY_SIZE_CHANCE: Array[float] = [1.0, 1.35, 1.7]
+const ENEMY_SIZE_SHARE: Array[float] = [1.0, 1.4, 1.8]
+const ENEMY_SIZE_CAP: Array[float] = [1.0, 1.5, 2.0]
+const ENEMY_EXTRA_CHANCE_MAX: = 0.9
+
+static func enemy_size_level(value: int) -> int:
+	return clampi(value, 0, ENEMY_SIZE_NAMES.size() - 1)
+
 const COUNTER_CHANCE: Array[float] = [0.0, 0.1, 0.18, 0.28]
 const COUNTER_WAVES_MAX: Array[int] = [0, 2, 2, 2]
 const COUNTER_SECOND_CHANCE: = 0.35
@@ -30,9 +41,6 @@ const CIVILIAN_MORPH_CHANCE: Array[float] = [0.0, 0.1, 0.18, 0.28]
 const DEFENSE_EXTRA_WAVE_CHANCE: Array[float] = [0.0, 0.12, 0.2, 0.3]
 const DEFENSE_EXTRA_WAVE_FALL: = 0.45
 const DEFENSE_EXTRA_WAVES_MAX: = 3
-const DEFENSE_EXTRA_WAVE_SHARE: = 0.3
-const DEFENSE_EXTRA_WAVE_MIN: = 2
-const DEFENSE_EXTRA_WAVE_MAX: = 6
 
 const EXTRA_LEVELS_EXCLUDED: Array[String] = [
 	"res://src/levels/beach/beach.tscn",
@@ -93,14 +101,23 @@ static func _extras_fit(brief: BattleBrief) -> bool:
 
 static func _apply_enemy_extra(campaign: Campaign, order: BattleOrder, brief: BattleBrief) -> void :
 	var rank: = brief.reserve_level
-	if roll(campaign, order, "enemy-extra") >= ENEMY_EXTRA_CHANCE[rank]:
+	var size: = enemy_size_level(campaign.enemy_size)
+	var chance: = minf(ENEMY_EXTRA_CHANCE[rank] * ENEMY_SIZE_CHANCE[size], ENEMY_EXTRA_CHANCE_MAX)
+	if roll(campaign, order, "enemy-extra") >= chance:
 		return
 	var side: = brief.sides[0]
 	var players: = maxi(1, brief.player_count())
-	var share: = ENEMY_EXTRA_SHARE[rank] * (1.0 + 0.15 * (players - 1))
+	var share: = ENEMY_EXTRA_SHARE[rank] * ENEMY_SIZE_SHARE[size] * (1.0 + 0.15 * (players - 1))
 	var extra: = maxi(1, roundi(side.count * share))
-	var cap: = ENEMY_EXTRA_MAX[rank] + maxi(0, players - 1)
+	var cap: = ceili(ENEMY_EXTRA_MAX[rank] * ENEMY_SIZE_CAP[size]) + maxi(0, players - 1)
 	side.count += clampi(extra, 1, cap)
+
+
+static func defense_wave_size(brief: BattleBrief) -> int:
+	if brief.sides.is_empty():
+		return 0
+	var share: = brief.second_wave_share if brief.second_wave_share > 0.0 else Knobs.DEFENSE_WAVE_SHARE
+	return maxi(1, roundi(brief.sides[0].count * share))
 
 
 static func _apply_defense_waves(campaign: Campaign, order: BattleOrder, brief: BattleBrief) -> void :
@@ -118,11 +135,8 @@ static func _apply_defense_waves(campaign: Campaign, order: BattleOrder, brief: 
 		chance *= DEFENSE_EXTRA_WAVE_FALL
 	if waves <= 0:
 		return
-	var second: = maxi(1, roundi(brief.sides[0].count * brief.second_wave_share))
-	var count: = clampi(roundi(second * DEFENSE_EXTRA_WAVE_SHARE), DEFENSE_EXTRA_WAVE_MIN, 
-		DEFENSE_EXTRA_WAVE_MAX)
 	brief.extra_waves = waves
-	brief.extra_wave_count = count
+	brief.extra_wave_count = defense_wave_size(brief)
 
 
 static func _apply_counterattack(campaign: Campaign, order: BattleOrder, brief: BattleBrief) -> void :
@@ -135,7 +149,10 @@ static func _apply_counterattack(campaign: Campaign, order: BattleOrder, brief: 
 	if COUNTER_WAVES_MAX[rank] >= 2 and roll(campaign, order, "counterattack-second") < COUNTER_SECOND_CHANCE:
 		waves = 2
 	brief.counterattack_waves = waves
-	brief.counterattack_count = clampi(roundi(order.enemy_count * COUNTER_SHARE), COUNTER_MIN, COUNTER_MAX)
+	if brief.mode == BattleBrief.Mode.DEFENSE:
+		brief.counterattack_count = defense_wave_size(brief)
+	else:
+		brief.counterattack_count = clampi(roundi(order.enemy_count * COUNTER_SHARE), COUNTER_MIN, COUNTER_MAX)
 
 
 static func _apply_artillery(campaign: Campaign, order: BattleOrder, brief: BattleBrief) -> void :

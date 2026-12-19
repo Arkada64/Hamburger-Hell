@@ -537,7 +537,18 @@
  const GROUND_COVER_REACH: = 4.0
  
  
-@@ -574,6 +580,7 @@
+@@ -539,6 +545,10 @@
+ 
+ static var _contact_at: Dictionary[int, Vector3] = {}
+ 
++# Hardcore aim toggle: separate cap for enemies firing at the player.
++const HARDCORE_SLOTS: = 8
++const HARDCORE_ACCURACY_SPREAD: = 0.65
++
+ static var _shooters: Array[Soldier] = []
+ static var _claims: Dictionary[Soldier, Vector3] = {}
+ 
+@@ -574,6 +584,7 @@
  
  static var _next_grenade: = 0.0
  static var _next_squad_smoke: = 0.0
@@ -545,7 +556,7 @@
  
  static var _next_enemy_grenade: = 0.0
  
-@@ -843,6 +850,8 @@
+@@ -843,6 +854,8 @@
  
  var _flinch: = 0
  var _flash_left: = 0.0
@@ -554,7 +565,7 @@
  var _death_row: = BODY_DEATH_ROWS[0]
  
  var _laid_out: = false
-@@ -880,6 +889,8 @@
+@@ -880,6 +893,8 @@
  var _lost_for: = 0.0
  
  var _suppress_left: = 0.0
@@ -563,7 +574,7 @@
  
  var _tracked_for: = 0.0
  var _look_left: = 0.0
-@@ -911,6 +922,7 @@
+@@ -911,6 +926,7 @@
  var _throw_grenade: GrenadeData
  
  var _smoked: Node3D
@@ -571,7 +582,7 @@
  
  
  
-@@ -927,6 +939,9 @@
+@@ -927,6 +943,9 @@
  var _flare_at: = Vector3.ZERO
  var _flanked: = false
  var _waiting_to_flank: = false
@@ -581,7 +592,7 @@
  var _fell_back: = false
  
  var _shaken: = false
-@@ -954,6 +969,9 @@
+@@ -954,6 +973,9 @@
  var _think_turn: = 0
  static var _think_turns: = 0
  
@@ -591,7 +602,7 @@
  
  var _walking: = false
  var _held_back: = false
-@@ -986,6 +1004,11 @@
+@@ -986,6 +1008,11 @@
  
  var _place_cover_against: = Vector3.INF
  var _place_relook_at: = 0.0
@@ -603,7 +614,7 @@
  
  
  var _fleeing_grenade: = 0
-@@ -1089,8 +1112,9 @@
+@@ -1089,8 +1116,9 @@
  		return (maker as Soldier).faction
  	if maker is Player:
  		return player_faction
@@ -615,7 +626,7 @@
  	return _SKIP_ABORT
  
  
-@@ -1270,28 +1294,31 @@
+@@ -1270,28 +1298,31 @@
  
  
  static func bullet_passed(tree: SceneTree, from: Vector3, to: Vector3, shooter: Node3D) -> void :
@@ -660,7 +671,7 @@
  			soldier._near_miss(from, shooter)
  
  
-@@ -1347,6 +1374,7 @@
+@@ -1347,6 +1378,7 @@
  	_broken = false
  	_next_grenade = 0.0
  	_next_squad_smoke = 0.0
@@ -668,7 +679,7 @@
  	_next_enemy_grenade = 0.0
  	_next_flare.clear()
  	Illumination.new_battle()
-@@ -1533,7 +1561,9 @@
+@@ -1533,7 +1565,9 @@
  func _action() -> Vector2i:
  	if _state == State.DEAD:
  		return Vector2i(-1, SoldierLook.Action.THROW)
@@ -679,7 +690,7 @@
  
  
  		return Vector2i(_flinch - 1 if _stance == Stance.STAND else -1, SoldierLook.Action.FLINCH)
-@@ -1541,7 +1571,7 @@
+@@ -1541,7 +1575,7 @@
  		return Vector2i(0, SoldierLook.Action.THROW)
  	if _after_left > 0.0:
  		return Vector2i(_after_row, _after_action)
@@ -688,7 +699,7 @@
  		return Vector2i(-1, SoldierLook.Action.THROW)
  	var frame: = int(_anim_time * SPECIAL_FPS) % 2
  	if _medic and _medic.treating:
-@@ -1610,6 +1640,21 @@
+@@ -1610,6 +1644,21 @@
  
  
  
@@ -710,7 +721,7 @@
  func _equip_kit() -> void :
  	vitals.armor = ManStats.armor(gear, badges)
  	if loadout and _inventory_kit != loadout:
-@@ -1621,6 +1666,7 @@
+@@ -1621,6 +1670,7 @@
  	_kit = loadout if loadout else PRESETS[faction][gear]
  	if _kit != _items_kit:
  		_items_kit = _kit
@@ -718,7 +729,7 @@
  		flares = hand_flares(faction, _kit)
  		demolition_charges = _kit.demolition_charges()
  		radio = _kit.items().any( func(item: ItemData) -> bool: return item.kind == ItemData.Kind.RADIO)
-@@ -1789,6 +1835,8 @@
+@@ -1789,6 +1839,8 @@
  		FuelTank.burst(self, landed)
  		return
  	landed.play_blade(Battle.scene(get_tree()))
@@ -727,7 +738,7 @@
  	var players: = guest_plays()
  	var gib_chance: = landed.gib_chance
  	if not players and landed.kind == HitInfo.Kind.ROUND and landed.source is Soldier and not landed.by_guest()\
-@@ -1851,15 +1899,21 @@
+@@ -1851,15 +1903,21 @@
  	if source and alive(source) and hostile(source) and not _rushing():
  		_foe = source
  		_last_seen = source.global_position
@@ -749,7 +760,7 @@
  	elif can_retreat and vitals.health < FALL_BACK_HEALTH and not _fell_back and not stays_put and _seek_cover(true):
  		_fell_back = true
  	elif not stays_put and _try_squad_smoke():
-@@ -1872,7 +1926,7 @@
+@@ -1872,7 +1930,7 @@
  	elif _rushing():
  
  		pass
@@ -758,7 +769,7 @@
  		pass
  	elif _step == Step.FIRE or _step == Step.AIM:
  
-@@ -1943,8 +1997,12 @@
+@@ -1943,8 +2001,12 @@
  		return
  	if _state != State.DEAD:
  		Chatter.say(self, &"grenade_near")
@@ -772,7 +783,7 @@
  
  	surprised_until = 0.0
  	if _state != State.COMBAT and (thrower == null or hostile(thrower)):
-@@ -2273,6 +2331,88 @@
+@@ -2273,6 +2335,88 @@
  
  
  
@@ -861,7 +872,7 @@
  func _abandon_post() -> void :
  	stays_put = false
  	holds_position = false
-@@ -2480,6 +2620,18 @@
+@@ -2480,6 +2624,18 @@
  	_in_cover = false
  	_edge = Vector3.INF
  	surprised_until = 0.0
@@ -880,7 +891,7 @@
  	_foe = null
  	_sees_foe = false
  	_path_goal = Vector3.INF
-@@ -2573,6 +2725,7 @@
+@@ -2573,6 +2729,7 @@
  		fixed_line.cancel()
  	_state = State.COMBAT
  	_cover_due = false
@@ -888,7 +899,7 @@
  	_learn_contact(_last_seen)
  	_lost_for = 0.0
  	_suppress_left = SUPPRESS_SECONDS
-@@ -2580,16 +2733,18 @@
+@@ -2580,16 +2737,18 @@
  	if _pressing():
  		_patience = minf(_patience, 2.0)
  	if holds_position and not stays_put:
@@ -909,7 +920,7 @@
  
  
  		if not (Cover.under_roof(get_world_3d().direct_space_state, global_position) and _take_search() and _seek_window()):
-@@ -2742,20 +2897,70 @@
+@@ -2742,20 +2901,70 @@
  
  
  
@@ -980,7 +991,7 @@
  
  
  
-@@ -2800,6 +3005,8 @@
+@@ -2800,6 +3009,8 @@
  
  func _begin(step: Step, seconds: float) -> void :
  	_waiting_to_flank = false
@@ -989,7 +1000,7 @@
  	if step not in [Step.COVER, Step.DUCK]:
  		_fleeing_grenade = 0
  	if step != Step.REPOSITION:
-@@ -2989,6 +3196,8 @@
+@@ -2989,6 +3200,8 @@
  
  
  func _push_range() -> float:
@@ -998,7 +1009,7 @@
  	return DEFENSE_PUSH_RANGE if _attacks_defense() else PUSH_RANGE
  
  
-@@ -3124,6 +3333,7 @@
+@@ -3124,6 +3337,7 @@
  	if puppet:
  		_puppet_step(delta)
  		return
@@ -1006,7 +1017,7 @@
  	if _footing.lost(self, delta):
  		_fall_out()
  		return
-@@ -3511,7 +3721,15 @@
+@@ -3511,7 +3725,15 @@
  
  
  func _smoke() -> GrenadeData:
@@ -1023,7 +1034,7 @@
  		return null
  	for index in _kit.pouches.size():
  		var carried: = _kit.pouches[index].grenade
-@@ -3520,9 +3738,71 @@
+@@ -3520,9 +3742,71 @@
  	return null
  
  
@@ -1096,7 +1107,7 @@
  
  
  
-@@ -3790,6 +4070,7 @@
+@@ -3790,6 +4074,7 @@
  	if alive(forced_target) or is_instance_valid(scene_partner):
  		return
  	_follow_speed = 0.0
@@ -1104,7 +1115,7 @@
  	if _rush.left > 0.0:
  		_begin(Step.AIM, aim_time)
  	_rush.cancel()
-@@ -4065,6 +4346,9 @@
+@@ -4065,6 +4350,9 @@
  
  
  		return _flat_distance(squad.goal_for(self)) > ESCORT_LEASH
@@ -1114,7 +1125,7 @@
  	if squad.mode == Squad.Mode.OFFENSIVE:
  		var out: = _flat_distance(squad.goal_for(self))
  		return out > SQUAD_OFFENSIVE_LIMIT or (out > SQUAD_OFFENSIVE_LEASH and not _in_fight())
-@@ -4256,6 +4540,9 @@
+@@ -4256,6 +4544,9 @@
  
  		return (at - squad._player.global_position).dot(squad._follow_facing) <= 0.0\
  		and _flat_distance_between(at, squad.goal_for(self)) <= SQUAD_COVER_REACH
@@ -1124,7 +1135,7 @@
  	var place: = squad.goal_for(self)
  	var reach: = SQUAD_COVER_REACH
  	if squad.mode == Squad.Mode.OFFENSIVE and not _held():
-@@ -4265,6 +4552,44 @@
+@@ -4265,6 +4556,44 @@
  
  
  
@@ -1169,7 +1180,7 @@
  func _stuck_on_cover(delta: float, toward: Vector3) -> bool:
  	if not holds_position:
  		return false
-@@ -4610,6 +4935,18 @@
+@@ -4610,6 +4939,18 @@
  	_reposition_left -= delta
  	_reseek_left -= delta
  	_opening_reseek_left -= delta
@@ -1188,7 +1199,7 @@
  
  	if _cover_due and (_step != Step.AIM or _in_cover):
  		_cover_due = false
-@@ -4649,12 +4986,15 @@
+@@ -4649,12 +4990,15 @@
  			return Vector3.ZERO
  		Step.DUCK:
  			_turn_toward(_last_seen, delta)
@@ -1206,7 +1217,22 @@
  
  			if _step_left <= 0.0 or is_on_wall() or not _keeps_footing(_strafe):
  				_begin(Step.AIM, _aim_seconds(randf_range(0.5, 0.9)))
-@@ -4865,7 +5205,9 @@
+@@ -4765,13 +5109,13 @@
+ 	_begin(Step.FIRE, 0.0)
+ 	Chatter.say(self, &"firing")
+ 	_shots_left = randi_range(burst_min, burst_max)
+-
+ 	_has_slot = _take_slot() if _sees_foe else false
+ 
+ 
+ 
+ 
+ 
++
+ func _friend_in_line(at: = Vector3.INF, who: Node3D = null) -> Node3D:
+ 	if who == null:
+ 		who = _foe
+@@ -4865,7 +5209,9 @@
  
  func _end_burst() -> void :
  	_release_slot()
@@ -1217,7 +1243,7 @@
  		return
  	if _try_bottle():
  		return
-@@ -4877,12 +5219,19 @@
+@@ -4877,12 +5223,19 @@
  		return
  	if _pressing() and _in_cover and not magazine.empty and _flat_distance(_last_seen) > _push_range()\
  	and not _holding() and _rush.support_left <= 0.0 and not _firing_from_window():
@@ -1242,7 +1268,7 @@
  	if _in_cover and (ducks_under_fire or magazine.empty):
  		_duck(randf_range(0.3, 0.7) if _pressing() else randf_range(0.6, 1.8))
  	elif _in_cover:
-@@ -4900,12 +5249,16 @@
+@@ -4900,12 +5253,16 @@
  
  
  func _between_bursts() -> void :
@@ -1260,7 +1286,7 @@
  	if holds_position or stays_put or _holding() or _rush.support_left > 0.0 or _squad_support()\
  	or (squad and squad.mode != Squad.Mode.OFFENSIVE):
  		_begin(Step.AIM, _aim_seconds(randf_range(0.6, 1.1)))
-@@ -4914,13 +5267,21 @@
+@@ -4914,13 +5271,21 @@
  		return
  	var roll: = randf()
  	if _pressing():
@@ -1284,7 +1310,7 @@
  			return
  		if roll < 0.9:
  			var forward: = ((_last_seen - global_position) * Vector3(1, 0, 1)).normalized()
-@@ -4975,6 +5336,8 @@
+@@ -4975,6 +5340,8 @@
  	_try_fire_mission(_last_seen)
  	if _try_flare(_last_seen):
  		return
@@ -1293,7 +1319,7 @@
  	if squad and _try_grenade():
  		return
  	if stays_put:
-@@ -5234,11 +5597,12 @@
+@@ -5234,11 +5601,12 @@
  		_begin(Step.AIM, _aim_seconds(1.0))
  		return
  	var carried_grenade: = _throw_grenade if _throw_grenade else grenade()
@@ -1307,7 +1333,7 @@
  
  	if not side_clear_of(get_tree(), faction, _throw_landing, carried_grenade.danger_radius()):
  		_begin(Step.AIM, _aim_seconds(1.0))
-@@ -5265,6 +5629,8 @@
+@@ -5265,6 +5633,8 @@
  					break
  		_threw = grenade() == null
  	else:
@@ -1316,7 +1342,7 @@
  		_threw = true
  	if _in_cover:
  		_duck(randf_range(1.0, 2.0))
-@@ -5519,19 +5885,61 @@
+@@ -5519,19 +5889,61 @@
  
  
  
@@ -1382,7 +1408,7 @@
  	var near: = global_position + to_foe.normalized() * gain
  	if _seek_cover(false, near, allowed):
  		return true
-@@ -5562,6 +5970,11 @@
+@@ -5562,6 +5974,11 @@
  	var arrived: = COVER_ARRIVED if squad or _edge.is_finite() or _window_cover else 0.5
  	if _reached(_cover_spot, arrived):
  		_in_cover = true
@@ -1394,7 +1420,7 @@
  		_get_down(_duck_for if _duck_for > 0.0 else randf_range(0.3, 0.8))
  		_duck_for = 0.0
  		return Vector3.ZERO
-@@ -5575,6 +5988,36 @@
+@@ -5575,6 +5992,36 @@
  	return _move_to(_cover_spot, combat_speed, delta)
  
  
@@ -1431,7 +1457,7 @@
  func _go_flank() -> bool:
  	var spot: = Cover.flank_spot(get_world_3d().direct_space_state, get_world_3d().navigation_map, 
  		global_position, _last_seen, _taken_spots(), faction, _permits_goal)
-@@ -5589,7 +6032,7 @@
+@@ -5589,7 +6036,7 @@
  
  
  func _run_to_flank(delta: float) -> Vector3:
@@ -1440,7 +1466,19 @@
  		_stuck_for = 0.0
  		_lost_for = 0.0
  		_in_cover = Cover.protects(get_world_3d().direct_space_state, global_position, _last_seen)
-@@ -5794,6 +6237,7 @@
+@@ -5723,7 +6170,10 @@
+ 		if shooter._foe == _foe:
+ 			aiming_here += 1
+ 	_shooters.resize(kept)
+-	if aiming_here >= _ai().shooter_slots:
++	var slots: = _ai().shooter_slots
++	if _foe is Player and BattleBrief.hardcore_slots_on():
++		slots = maxi(HARDCORE_SLOTS, slots)
++	if aiming_here >= slots:
+ 		return false
+ 	_shooters.append(self)
+ 	return true
+@@ -5794,6 +6244,7 @@
  
  
  func _move_to(target: Vector3, speed: float, delta: float) -> Vector3:
@@ -1448,7 +1486,7 @@
  	_dismount()
  
  
-@@ -6193,7 +6637,7 @@
+@@ -6193,7 +6644,7 @@
  
  
  func _base_spread() -> float:
@@ -1457,7 +1495,7 @@
  
  
  
-@@ -6315,7 +6759,7 @@
+@@ -6315,7 +6766,7 @@
  
  
  
@@ -1466,7 +1504,7 @@
  	_flash_left = FLASH_TIME
  	if _blade() and (_gun.is_melee() or _step == Step.CHARGE):
  		_swing(_blade())
-@@ -6328,8 +6772,10 @@
+@@ -6328,12 +6779,16 @@
  	var tube: = _tube() if launching and not _launcher_only() else gun
  	var ai: = _ai()
  	var spread: = _base_spread() * ai.spread * _morale_scale() * lerpf(GRACE_SPREAD, 1.0, clampf(_tracked_for / ai.warm_up, 0.0, 1.0))
@@ -1478,7 +1516,13 @@
  	var foe_velocity: = (_foe as CharacterBody3D).velocity if _sees_foe else Vector3.ZERO
  	if Vector2(foe_velocity.x, foe_velocity.z).length() > 3.5:
  		spread *= RUNNING_TARGET_SPREAD
-@@ -6789,13 +7235,13 @@
+ 	spread *= Visibility.aim_spread(get_tree(), get_world_3d().direct_space_state, _foe)
++	if _foe is Player and faction != player_faction and BattleBrief.hardcore_accuracy_on():
++		spread *= HARDCORE_ACCURACY_SPREAD
+ 	if tunnel_search != null:
+ 		spread = tunnel_search.shot_spread(self, spread)
+ 	var eye: = _eye()
+@@ -6789,13 +7244,13 @@
  
  func pose() -> int:
  	var low: = _stance != Stance.STAND
@@ -1495,7 +1539,7 @@
  	if Vector2(velocity.x, velocity.z).length() > 0.1:
  		return WALKS
  	if magazine.reloading:
-@@ -6820,6 +7266,7 @@
+@@ -6820,6 +7275,7 @@
  	_glide.draw()
  	_anim_time += delta
  	_pain_left -= delta
@@ -1573,7 +1617,7 @@
  	_treat_bar = WorkBar.new()
  	_treat_bar.name = "TreatBar"
  	$HUD.add_child(_treat_bar)
-@@ -274,11 +283,23 @@
+@@ -274,13 +283,29 @@
  	if hit.kind == HitInfo.Kind.ROUND:
  		BulletSounds.player_hit(get_tree(), hit.position)
  	hit.play_blade(Battle.scene(get_tree()))
@@ -1596,8 +1640,14 @@
 +
  func _take(hit: HitInfo, headshot: bool) -> void :
  	var amount: = maxi(hit.amount, 0)
++	var hardcore: = BattleBrief.hardcore_damage_scale()
++	if amount > 0 and hardcore > 1.0 and hit.source_faction >= 0\
++	and hit.source_faction != Soldier.player_faction:
++		amount = maxi(1, roundi(amount * hardcore))
  	if amount > 0 and _bridge_interaction != null:
-@@ -329,6 +350,7 @@
+ 
+ 		_bridge_interaction.interrupt()
+@@ -329,6 +354,7 @@
  
  
  func _on_revived() -> void :
@@ -1605,7 +1655,7 @@
  	velocity = Vector3.ZERO
  	camera.rotation.z = 0.0
  	mounted = false
-@@ -415,8 +437,12 @@
+@@ -415,8 +441,12 @@
  	var mission_target: = false
  	if is_instance_valid(mission_interaction):
  		mission_target = mission_interaction.update_interaction(self, held, _hands_free(), available)
@@ -1620,7 +1670,7 @@
  
  
  
-@@ -837,6 +863,7 @@
+@@ -837,6 +867,7 @@
  	_step_from = global_position
  	_step_eye_from = _head.global_position
  	heading = Vector3.ZERO
@@ -1803,7 +1853,23 @@
  		for node in tree.get_nodes_in_group(HitInfo.GROUP):
 --- a/src/campaign/bridge/battle_brief.gd
 +++ b/src/campaign/bridge/battle_brief.gd
-@@ -151,6 +151,19 @@
+@@ -64,6 +64,15 @@
+ var order: BattleOrder
+ var difficulty: = Settings.Difficulty.NORMAL
+ 
++# Campaign hardcore options and extra enemy size. Set from the campaign.
++const HARDCORE_DAMAGE_SCALES: Array[float] = [1.0, 1.5, 2.0, 2.5, 3.0]
++const HARDCORE_DAMAGE_NAMES: Array[String] = ["OFF", "1.5X", "2.0X", "2.5X", "3.0X"]
++const HARDCORE_ACCURACY_SPREAD: = 0.65
++var hardcore_slots: = false
++var hardcore_damage: = 0
++var hardcore_accuracy: = false
++var enemy_size: = 0
++
+ var level: = "res://src/levels/jungle/jungle.tscn"
+ 
+ 
+@@ -151,6 +160,19 @@
  
  var second_wave_after: = 0.0
  var second_wave_share: = 0.0
@@ -1823,6 +1889,31 @@
  
  var enemy_ready: = true
  
+@@ -219,6 +241,24 @@
+ var veteran: = 0.0
+ 
+ 
++static func hardcore_slots_on() -> bool:
++	return current != null and current.hardcore_slots
++
++
++static func hardcore_damage_level(value: int) -> int:
++	return clampi(value, 0, HARDCORE_DAMAGE_NAMES.size() - 1)
++
++
++static func hardcore_damage_scale() -> float:
++	if current == null:
++		return 1.0
++	return HARDCORE_DAMAGE_SCALES[hardcore_damage_level(current.hardcore_damage)]
++
++
++static func hardcore_accuracy_on() -> bool:
++	return current != null and current.hardcore_accuracy
++
++
+ static func _uses_brief_difficulty() -> bool:
+ 	return current != null and (current.order != null or (current.level == CoopSession.CUSTOM_LEVEL and CoopSession.playing()))
+ 
 --- a/src/campaign/bridge/battle_result.gd
 +++ b/src/campaign/bridge/battle_result.gd
 @@ -10,6 +10,8 @@
@@ -1836,15 +1927,21 @@
  var evacuated: Array[int] = []
 --- a/src/campaign/bridge/briefing.gd
 +++ b/src/campaign/bridge/briefing.gd
-@@ -147,6 +147,7 @@
+@@ -145,8 +145,13 @@
+ static func from_order(campaign: Campaign, order: BattleOrder) -> BattleBrief:
+ 	var brief: = _from_order(campaign, order)
  	brief.difficulty = campaign.difficulty
++	brief.hardcore_slots = campaign.hardcore_slots
++	brief.hardcore_damage = BattleBrief.hardcore_damage_level(campaign.hardcore_damage)
++	brief.hardcore_accuracy = campaign.hardcore_accuracy
++	brief.enemy_size = ReserveMods.enemy_size_level(campaign.enemy_size)
  	brief.veteran = veteran(campaign)
  	_grow_for_room(campaign, order, brief)
 +	ReserveMods.apply(campaign, order, brief)
  	return brief
  
  
-@@ -707,6 +708,11 @@
+@@ -707,6 +712,11 @@
  	if CoopSession.playing():
  		for i in men.size():
  			brief.players.append(CoopSession.player_at(men, i))
@@ -2026,30 +2123,41 @@
  @export var from: = Province.NO_OWNER
 --- a/src/campaign/model/campaign.gd
 +++ b/src/campaign/model/campaign.gd
-@@ -77,6 +77,11 @@
+@@ -77,8 +77,17 @@
  
  @export var squad_initialized: = false
  
 +@export var allies: Array[CampaignAlly] = []
-+@export var ally_count: = 1
++@export var ally_count: = 0
 +@export var pending_ally_battles: Array[BattleOrder] = []
 +@export var ally_turn_active: = false
 +
  @export var attacked_turn: = -1
  @export var difficulty: = Settings.Difficulty.NORMAL
++@export var hardcore_slots: = false
++@export var hardcore_damage: = 0
++@export var hardcore_accuracy: = false
++@export var enemy_size: = 0
  @export var weather: = Outdoors.Weather.CLEAR
-@@ -229,21 +234,28 @@
+ @export var rng_seed: = 0
+ 
+@@ -229,21 +238,33 @@
  
  
  
 -static func begin(world: WorldMap, player_faction: Soldier.Faction, level: Settings.Difficulty, rng_seed: int) -> Campaign:
 +static func begin(world: WorldMap, player_faction: Soldier.Faction, level: Settings.Difficulty, rng_seed: int,
-+		ally_count: = -1) -> Campaign:
++		ally_count: = -1, hardcore_slots: = false, hardcore_damage: = 0, enemy_size: = 0,
++		hardcore_accuracy: = false) -> Campaign:
  	var campaign: = Campaign.new()
  	campaign.record = CampaignRecord.new()
  	campaign.map = world
  	campaign.player = player_faction
  	campaign.difficulty = level
++	campaign.hardcore_slots = hardcore_slots
++	campaign.hardcore_damage = BattleBrief.hardcore_damage_level(hardcore_damage)
++	campaign.hardcore_accuracy = hardcore_accuracy
++	campaign.enemy_size = ReserveMods.enemy_size_level(enemy_size)
  	campaign.rng_seed = rng_seed
 -
 -	world.provinces[Granovia.HILL_712].owner = Soldier.Faction.WARLORD\
@@ -2076,7 +2184,7 @@
  
  
  	for province in world.provinces:
-@@ -265,6 +277,7 @@
+@@ -265,6 +286,7 @@
  		var role: int = Roster.TEAM[i] if i < Roster.TEAM.size() else 0
  		Roster.recruit(campaign, rng, role if role in allowed else 0)
  	Army.keep_squad(campaign, campaign.army)
@@ -2084,7 +2192,7 @@
  	campaign.journal.append(WAR_BEGINS)
  	return campaign
  
-@@ -363,6 +376,11 @@
+@@ -363,6 +385,11 @@
  	for man in campaign.army:
  		if man == null or man.loadout == null:
  			return null
@@ -2096,7 +2204,7 @@
  	var layout: = Granovia.build(campaign.map.layout_id)
  	if layout == null or campaign.map.provinces.size() != layout.provinces.size():
  		return null
-@@ -375,6 +393,10 @@
+@@ -375,6 +402,10 @@
  		province.center = layout.provinces[id].center
  		province.neighbors.assign(layout.provinces[id].neighbors)
  		province.coast = layout.provinces[id].coast
@@ -2107,7 +2215,7 @@
  	campaign._retire_equipment()
  	Roster.repair_faces(campaign)
  	if not campaign.squad_initialized:
-@@ -390,6 +412,7 @@
+@@ -390,6 +421,7 @@
  		campaign.editions = valid_editions
  	if campaign.editions.is_empty() or campaign.editions[-1].turn != campaign.turn:
  		NewspaperEditor.publish(campaign)
@@ -2115,7 +2223,7 @@
  	campaign._save_path = path
  	campaign._on_file = true
  	campaign._fold_introductions(path)
-@@ -411,18 +434,27 @@
+@@ -411,18 +443,27 @@
  
  func _retire_equipment() -> void :
  	for man in army:
@@ -2380,7 +2488,7 @@
  	elif not _campaign.pending_battles.is_empty():
  
  		_refresh()
-@@ -402,16 +414,55 @@
+@@ -402,16 +414,57 @@
  	_end_turn = _bar_button("END\nTURN", END_TURN_BUTTON, _end_turn_pressed)
  	_menu = _bar_button("", MENU_BUTTON, _open_game_menu)
  	_menu.badge = StrategyArt.glyph("menu")
@@ -2411,27 +2519,29 @@
 +	add_child(_ally_panel)
 +	_ally_pick = MenuSelector.new()
 +	_ally_pick.arrow_gap = 0.0
++	_ally_pick.content_font = true
 +	_ally_pick.position = Vector2(4, 3)
 +	_ally_pick.size = Vector2(150, 17)
 +	_ally_pick.changed.connect(_change_ally)
 +	_ally_panel.add_child(_ally_pick)
-+	_ally_target = MenuStyle.label("", Rect2(158, 7, 88, 10), MenuStyle.DIM)
++	_ally_target = MenuStyle.label("", Rect2(6, 25, 136, 10), MenuStyle.DIM)
 +	MenuStyle.content_face(_ally_target)
-+	_ally_target.alignment = HORIZONTAL_ALIGNMENT_CENTER
++	_ally_target.alignment = HORIZONTAL_ALIGNMENT_LEFT
 +	_ally_panel.add_child(_ally_target)
 +	_ally_button = OliveButton.new()
-+	_ally_button.position = Vector2(250, 3)
-+	_ally_button.size = Vector2(106, 17)
++	_ally_button.position = Vector2(158, 3)
++	_ally_button.size = Vector2(88, 17)
 +	_ally_button.focus_mode = Control.FOCUS_NONE
 +	_ally_button.pressed.connect(_ally_action)
++	_ally_button.tip = "Cycle the company attack target."
 +	_ally_panel.add_child(_ally_button)
-+	_ally_roster = MenuStyle.label("", Rect2(6, 24, 222, 10), MenuStyle.DIM)
++	_ally_roster = MenuStyle.label("", Rect2(146, 25, 210, 10), MenuStyle.DIM)
 +	MenuStyle.content_face(_ally_roster)
 +	_ally_panel.add_child(_ally_roster)
 +	Tooltip.attach(_ally_roster, _ally_roster_tip)
 +	_ally_mode_button = OliveButton.new()
-+	_ally_mode_button.position = Vector2(232, 20)
-+	_ally_mode_button.size = Vector2(124, 17)
++	_ally_mode_button.position = Vector2(250, 3)
++	_ally_mode_button.size = Vector2(106, 17)
 +	_ally_mode_button.focus_mode = Control.FOCUS_NONE
 +	_ally_mode_button.pressed.connect(_ally_mode_action)
 +	_ally_mode_button.tip = "Switch the company between playing its fight and auto-resolving."
@@ -2439,7 +2549,7 @@
  	_side = SidePanel.new()
  	_side.position = SIDE_RECT.position
  	_side.size = SIDE_RECT.size
-@@ -647,7 +698,7 @@
+@@ -647,7 +700,7 @@
  	_weather.picture = StrategyArt.weather_picture(weather)
  
  
@@ -2448,7 +2558,7 @@
  
  	_menu.disabled = not _following and previewing
  	if _defense_purchase.visible:
-@@ -672,6 +723,7 @@
+@@ -672,6 +725,7 @@
  	_map.dice = _dice
  	if _push_followed.is_empty():
  		_map.refresh()
@@ -2456,7 +2566,7 @@
  
  	if not _following and not JournalLog.collapsed and _map.arrows_cross(Rect2(_log.position - MAP_RECT.position, JournalLog.OPEN)):
  		_log.collapse()
-@@ -708,16 +760,180 @@
+@@ -708,16 +762,183 @@
  
  
  
@@ -2584,7 +2694,8 @@
 +			_ally_target.text = "ORDER: %s" % target
 +		else:
 +			_ally_target.text = "NO ORDER"
-+		_ally_button.caption = "CHANGE ORDER"
++		_ally_button.caption = "ORDER"
++		_ally_button.tip = "Cycle the company attack target."
 +		_ally_button.disabled = false
 +		_ally_mode_button.caption = "FIGHT: %s" % mode_word
 +		_ally_mode_button.disabled = false
@@ -2596,7 +2707,8 @@
 +		_ally_mode_button.disabled = true
 +	elif guest_here:
 +		_ally_target.text = "TARGET: %s" % target
-+		_ally_button.caption = "TAKE COMMAND"
++		_ally_button.caption = "COMMAND"
++		_ally_button.tip = "Take command of this company."
 +		_ally_button.disabled = false
 +		_ally_mode_button.caption = "FIGHT: %s" % mode_word
 +		_ally_mode_button.disabled = true
@@ -2614,7 +2726,8 @@
 +				_ally_target.text = "ORDER: %s" % target
 +			else:
 +				_ally_target.text = "NO ORDER"
-+			_ally_button.caption = "CHANGE ORDER"
++			_ally_button.caption = "ORDER"
++			_ally_button.tip = "Cycle the company attack target."
 +			_ally_button.disabled = false
 +			_ally_mode_button.caption = "FIGHT: %s" % mode_word
 +			_ally_mode_button.disabled = false
@@ -2637,7 +2750,7 @@
  
  
  
-@@ -829,6 +1045,8 @@
+@@ -829,6 +1050,8 @@
  	add_child(_card)
  	_host_pointer = CoopPointer.new()
  	add_child(_host_pointer)
@@ -2646,7 +2759,7 @@
  
  	_carry_icon.reparent(_host_pointer, false)
  	_carry_icon.z_index = 0
-@@ -934,7 +1152,7 @@
+@@ -934,7 +1157,7 @@
  		_drawn_controls(self, drawn)
  		over = _click_lands(drawn, at)
  	if over == _map:
@@ -2655,7 +2768,7 @@
  	else:
  		_map._hover(-1)
  	if not refresh and over == _host_hover:
-@@ -1651,7 +1869,8 @@
+@@ -1651,7 +1874,8 @@
  
  
  func _free_to_order() -> bool:
@@ -2665,7 +2778,7 @@
  
  
  
-@@ -2080,6 +2299,9 @@
+@@ -2080,6 +2304,9 @@
  		elif order.kind == BattleOrder.Kind.DEFENSE:
  			_campaign.pending_battles.push_front(order)
  			_next_battle()
@@ -2675,7 +2788,7 @@
  		else:
  			_refresh()
  
-@@ -2093,7 +2315,7 @@
+@@ -2093,7 +2320,7 @@
  	_given()
  	_turn_owners = _campaign.owners()
  	var board: = CoopCodec.to_bytes(_campaign) if CoopSession.hosting() else PackedByteArray()
@@ -2684,7 +2797,7 @@
  	_hold_still(true)
  	for i in _campaign.pushes.size():
  		if _skip_hops:
-@@ -2164,6 +2386,21 @@
+@@ -2164,6 +2391,21 @@
  
  
  func _next_battle() -> void :
@@ -2706,7 +2819,7 @@
  	while not _campaign.pending_battles.is_empty():
  		var order: = _campaign.pending_battles[0]
  		if not _dice:
-@@ -2508,11 +2745,16 @@
+@@ -2508,11 +2750,16 @@
  
  
  
@@ -2724,7 +2837,7 @@
  		if _advisor.is_visible_in_tree() and not _following:
  			targets[_advisor] = ADVISOR.get_center()
  		return targets
-@@ -2535,7 +2777,7 @@
+@@ -2535,7 +2782,7 @@
  	if part == Part.MAP:
  		if targets.has(_advisor) and ADVISOR.has_point(point):
  			return _advisor
@@ -2735,7 +2848,7 @@
  		if (control as Control).get_global_rect().has_point(point):
 --- a/src/campaign/ui/campaign_start.gd
 +++ b/src/campaign/ui/campaign_start.gd
-@@ -29,9 +29,21 @@
+@@ -29,9 +29,25 @@
  
  const BASE_ORDER: Array[int] = [0, 2, 1]
  const CAPTIONS: Array[Rect2] = [Rect2(156, 278, 84, 20), Rect2(264, 278, 122, 20), Rect2(393, 278, 160, 20)]
@@ -2743,23 +2856,27 @@
 -const DIFFICULTY: = Rect2(248, 326, 144, 25)
  const DIFFICULTY_COLORS: Array[Color] = [Color.LIGHT_SKY_BLUE, MenuStyle.ACCENT, MenuStyle.RED]
 +const SETTINGS_BUTTON: = Rect2(230, 320, 140, 28)
-+const SETTINGS_PANEL: = Rect2(160, 70, 320, 220)
-+const SETTINGS_LABEL_X: = 24.0
-+const SETTINGS_LABEL_W: = 132.0
-+const SETTINGS_SELECTOR_X: = 164.0
++const SETTINGS_PANEL: = Rect2(160, 12, 320, 336)
++const SETTINGS_LABEL_X: = 20.0
++const SETTINGS_LABEL_W: = 148.0
++const SETTINGS_SELECTOR_X: = 170.0
 +const SETTINGS_SELECTOR_W: = 132.0
-+const SETTINGS_ROW_Y: Array[float] = [26.0, 64.0, 102.0, 140.0]
-+const SETTINGS_CLOSE: = Rect2(100, 182, 120, 24)
++const SETTINGS_ROW_Y: Array[float] = [26.0, 60.0, 94.0, 128.0, 162.0, 196.0, 230.0, 264.0]
++const SETTINGS_CLOSE: = Rect2(100, 298, 120, 24)
 +const MAP_MODES: Array[String] = ["ORIGINAL", "GENERATED"]
 +const GENERATED: = 1
 +
 +static var chosen_mode: = GENERATED
 +static var chosen_provinces: = 20
 +static var chosen_companies: = AllyFaction.DEFAULT_COUNT
++static var chosen_enemy_size: = 0
++static var chosen_hardcore_slots: = false
++static var chosen_hardcore_damage: = 0
++static var chosen_hardcore_accuracy: = false
  
  
  class Caption extends Control:
-@@ -56,7 +68,15 @@
+@@ -56,7 +72,19 @@
  var _captions: Array[Caption] = []
  var _start_button: OliveButton
  var _back_button: OliveButton
@@ -2772,10 +2889,14 @@
 +var _map_mode: MenuSelector
 +var _provinces: MenuSelector
 +var _companies: MenuSelector
++var _enemy_size: MenuSelector
++var _hardcore_slots: MenuSelector
++var _hardcore_damage: MenuSelector
++var _hardcore_accuracy: MenuSelector
  var _instruction: GlyphText
  var _flash_tween: Tween
  
-@@ -68,7 +88,7 @@
+@@ -68,7 +96,7 @@
  	var title: = MenuStyle.title("NEW CAMPAIGN", Rect2(40, 8, 560, 32))
  	title.alignment = HORIZONTAL_ALIGNMENT_CENTER
  	add_child(title)
@@ -2784,7 +2905,7 @@
  	_show_instruction()
  	add_child(_instruction)
  	var plate: = MenuPanel.new()
-@@ -99,16 +119,11 @@
+@@ -99,16 +127,12 @@
  	_back_button = _button("BACK", Rect2(16, 320, 110, 28), _back)
  	_start_button = _button("CONTINUE", Rect2(464, 320, 160, 28), _start)
  	_start_button.press_cue = UiSounds.Cue.NONE
@@ -2802,10 +2923,11 @@
 +	_show_map_choices()
  	_show_difficulty()
 +	_show_companies()
++	_show_toggles()
  	_refresh()
  	_leaders[0].grab_focus()
  
-@@ -164,6 +179,90 @@
+@@ -164,6 +188,115 @@
  	return button
  
  
@@ -2846,6 +2968,31 @@
 +	_companies.accessibility_name = "ALLIED COMPANIES"
 +	_companies.changed.connect(_change_companies)
 +	_settings_selector(_companies, 3)
++	_settings_label("EXTRA ENEMIES", 4)
++	_enemy_size = MenuSelector.new()
++	_enemy_size.arrow_gap = 0.0
++	_enemy_size.accessibility_name = "EXTRA ENEMIES"
++	_enemy_size.changed.connect(_change_enemy_size)
++	_settings_selector(_enemy_size, 4)
++	_settings_label("HARDCORE AIM", 5)
++	_hardcore_slots = MenuSelector.new()
++	_hardcore_slots.arrow_gap = 0.0
++	_hardcore_slots.accessibility_name = "HARDCORE AIM"
++	_hardcore_slots.changed.connect(_change_hardcore_slots)
++	_settings_selector(_hardcore_slots, 5)
++	_settings_label("EXTRA DAMAGE", 6)
++	_hardcore_damage = MenuSelector.new()
++	_hardcore_damage.arrow_gap = 0.0
++	_hardcore_damage.content_font = true
++	_hardcore_damage.accessibility_name = "EXTRA DAMAGE"
++	_hardcore_damage.changed.connect(_change_hardcore_damage)
++	_settings_selector(_hardcore_damage, 6)
++	_settings_label("ENEMY ACCURACY", 7)
++	_hardcore_accuracy = MenuSelector.new()
++	_hardcore_accuracy.arrow_gap = 0.0
++	_hardcore_accuracy.accessibility_name = "ENEMY ACCURACY"
++	_hardcore_accuracy.changed.connect(_change_hardcore_accuracy)
++	_settings_selector(_hardcore_accuracy, 7)
 +	_settings_close = OliveButton.new()
 +	_settings_close.caption = "CLOSE"
 +	_settings_close.position = SETTINGS_CLOSE.position
@@ -2896,7 +3043,7 @@
  func _caption_input(event: InputEvent, index: int) -> void :
  	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
  		_captions[index].accept_event()
-@@ -237,10 +336,13 @@
+@@ -237,10 +370,17 @@
  	_start_button.disabled = _busy or not available
  	_start_button.caption = "CONTINUE" if available else "COMING SOON"
  	_back_button.disabled = _busy
@@ -2905,13 +3052,17 @@
 +	_map_mode.editable = not _busy
 +	_provinces.editable = not _busy and chosen_mode == GENERATED
 +	_companies.editable = not _busy
++	_enemy_size.editable = not _busy
++	_hardcore_slots.editable = not _busy
++	_hardcore_damage.editable = not _busy
++	_hardcore_accuracy.editable = not _busy
  	_start_button.tip = "" if available else "This campaign is not available yet."
  	_start_button.focus_mode = Control.FOCUS_ALL if available else Control.FOCUS_NONE
 -	var footer: = _start_button if available else _back_button
  	for index in _leaders.size():
  		var selected: = index == _faction
  		var leader: = _leaders[index]
-@@ -248,33 +350,47 @@
+@@ -248,33 +388,55 @@
  		effect.set_shader_parameter("selected", selected)
  		effect.set_shader_parameter("flash", false)
  		leader.z_index = 1 if selected else 0
@@ -2970,13 +3121,21 @@
 +	_provinces.focus_neighbor_top = _map_mode.get_path()
 +	_provinces.focus_neighbor_bottom = _companies.get_path()
 +	_companies.focus_neighbor_top = _provinces.get_path()
-+	_companies.focus_neighbor_bottom = _settings_close.get_path()
-+	_settings_close.focus_neighbor_top = _companies.get_path()
++	_companies.focus_neighbor_bottom = _enemy_size.get_path()
++	_enemy_size.focus_neighbor_top = _companies.get_path()
++	_enemy_size.focus_neighbor_bottom = _hardcore_slots.get_path()
++	_hardcore_slots.focus_neighbor_top = _enemy_size.get_path()
++	_hardcore_slots.focus_neighbor_bottom = _hardcore_damage.get_path()
++	_hardcore_damage.focus_neighbor_top = _hardcore_slots.get_path()
++	_hardcore_damage.focus_neighbor_bottom = _hardcore_accuracy.get_path()
++	_hardcore_accuracy.focus_neighbor_top = _hardcore_damage.get_path()
++	_hardcore_accuracy.focus_neighbor_bottom = _settings_close.get_path()
++	_settings_close.focus_neighbor_top = _hardcore_accuracy.get_path()
 +	_settings_close.focus_neighbor_bottom = _difficulty.get_path()
  
  
  func _change_difficulty(step: int) -> void :
-@@ -284,6 +400,51 @@
+@@ -284,6 +446,91 @@
  	_show_difficulty()
  
  
@@ -3016,6 +3175,46 @@
 +	_companies.editable = not _busy
 +
 +
++func _change_enemy_size(step: int) -> void :
++	if _busy:
++		return
++	chosen_enemy_size = posmod(chosen_enemy_size + step, ReserveMods.ENEMY_SIZE_NAMES.size())
++	_show_toggles()
++
++
++func _change_hardcore_slots(step: int) -> void :
++	if _busy:
++		return
++	if step != 0:
++		chosen_hardcore_slots = not chosen_hardcore_slots
++		_show_toggles()
++
++
++func _change_hardcore_damage(step: int) -> void :
++	if _busy:
++		return
++	if step != 0:
++		chosen_hardcore_damage = BattleBrief.hardcore_damage_level(chosen_hardcore_damage + step)
++		_show_toggles()
++
++
++func _change_hardcore_accuracy(step: int) -> void :
++	if _busy:
++		return
++	if step != 0:
++		chosen_hardcore_accuracy = not chosen_hardcore_accuracy
++		_show_toggles()
++
++
++func _show_toggles() -> void :
++	if _enemy_size == null:
++		return
++	_enemy_size.value = ReserveMods.ENEMY_SIZE_NAMES[ReserveMods.enemy_size_level(chosen_enemy_size)]
++	_hardcore_slots.value = "ON" if chosen_hardcore_slots else "OFF"
++	_hardcore_damage.value = BattleBrief.HARDCORE_DAMAGE_NAMES[BattleBrief.hardcore_damage_level(chosen_hardcore_damage)]
++	_hardcore_accuracy.value = "ON" if chosen_hardcore_accuracy else "OFF"
++
++
 +func _show_map_choices() -> void :
 +	if _map_mode == null:
 +		return
@@ -3028,7 +3227,7 @@
  func _show_difficulty() -> void :
  	_difficulty.value = Settings.NAMES[Settings.difficulty]
  	_difficulty.value_tint = DIFFICULTY_COLORS[Settings.difficulty]
-@@ -330,9 +491,41 @@
+@@ -330,9 +577,70 @@
  
  
  
@@ -3036,23 +3235,39 @@
 -	var rng_seed: = randi()
 -	var campaign: = Campaign.begin(Granovia.randomized(rng_seed), faction, Settings.difficulty, rng_seed)
 +static func begin(faction: Soldier.Faction, path: String, seed_value: = -1,
-+		map_mode: = -1, province_count: = -1, company_count: = -1) -> Campaign:
++		map_mode: = -1, province_count: = -1, company_count: = -1,
++		enemy_size: = -1, hardcore_slots: = -1, hardcore_damage: = -1,
++		hardcore_accuracy: = -1) -> Campaign:
 +	var rng_seed: = seed_value
 +	var mode: = map_mode
 +	var count: = province_count
 +	var companies: = company_count
++	var extras: = enemy_size
++	var slots: = hardcore_slots
++	var damage: = hardcore_damage
++	var accuracy: = hardcore_accuracy
 +	if CoopSession.playing() and not CoopSession.hosting():
++		rng_seed = CoopSession.host_seed()
 +		if rng_seed < 0:
-+			rng_seed = CoopSession.host_seed()
-+			if rng_seed < 0:
-+				push_warning("Co-op guest has no host campaign seed.")
-+				return null
-+		if mode < 0:
-+			mode = 0 if CoopSession.host_original() else 1
-+		if count < 0:
-+			count = CoopSession.host_provinces()
-+		if companies < 0:
-+			companies = CoopSession.host_companies()
++			push_warning("Co-op guest has no host campaign seed.")
++			return null
++		mode = 0 if CoopSession.host_original() else 1
++		count = CoopSession.host_provinces()
++		companies = CoopSession.host_companies()
++		extras = CoopSession.host_enemy_size()
++		slots = 1 if CoopSession.host_hardcore_slots() else 0
++		damage = CoopSession.host_hardcore_damage()
++		accuracy = 1 if CoopSession.host_hardcore_accuracy() else 0
++	elif CoopSession.hosting():
++		if rng_seed < 0:
++			rng_seed = randi()
++		mode = 0 if CoopSession.host_original() else 1
++		count = CoopSession.host_provinces()
++		companies = CoopSession.host_companies()
++		extras = CoopSession.host_enemy_size()
++		slots = 1 if CoopSession.host_hardcore_slots() else 0
++		damage = CoopSession.host_hardcore_damage()
++		accuracy = 1 if CoopSession.host_hardcore_accuracy() else 0
 +	else:
 +		if rng_seed < 0:
 +			rng_seed = randi()
@@ -3062,18 +3277,31 @@
 +			count = chosen_provinces
 +		if companies < 0:
 +			companies = chosen_companies
++		if extras < 0:
++			extras = chosen_enemy_size
++		if slots < 0:
++			slots = 1 if chosen_hardcore_slots else 0
++		if damage < 0:
++			damage = chosen_hardcore_damage
++		if accuracy < 0:
++			accuracy = 1 if chosen_hardcore_accuracy else 0
 +	companies = AllyFaction.normalize_count(companies)
++	extras = ReserveMods.enemy_size_level(extras)
++	damage = BattleBrief.hardcore_damage_level(damage)
++	var hard_slots: bool = slots != 0
++	var hard_accuracy: bool = accuracy != 0
 +	if CoopSession.hosting():
 +		CoopSession.share_seed(rng_seed)
-+		CoopSession.share_campaign_options(mode == 0, count, companies)
++		CoopSession.share_campaign_options(mode == 0, count, companies, extras, hard_slots, damage, hard_accuracy)
 +	var world: WorldMap = Granovia.build() if mode == 0 else Granovia.randomized(rng_seed, count)
 +	if world == null:
 +		return null
-+	var campaign: = Campaign.begin(world, faction, Settings.difficulty, rng_seed, companies)
++	var campaign: = Campaign.begin(world, faction, Settings.difficulty, rng_seed, companies,
++		hard_slots, damage, extras, hard_accuracy)
  
  
  	campaign.coop = is_instance_valid(CoopSession.current)
-@@ -355,7 +548,10 @@
+@@ -355,7 +663,10 @@
  func _unhandled_input(event: InputEvent) -> void :
  	if event.is_action_pressed(&"ui_cancel"):
  		get_viewport().set_input_as_handled()
@@ -3445,18 +3673,22 @@
  
  
  
-@@ -144,6 +145,10 @@
+@@ -144,6 +145,14 @@
  
  
  var faction: = Soldier.Faction.US
 +var campaign_seed: = -1
 +var campaign_original: = false
 +var campaign_provinces: = 20
-+var campaign_companies: = 1
++var campaign_companies: = 0
++var campaign_enemy_size: = 0
++var campaign_hardcore_slots: = false
++var campaign_hardcore_damage: = 0
++var campaign_hardcore_accuracy: = false
  
  
  
-@@ -255,6 +260,76 @@
+@@ -255,6 +264,104 @@
  	return current.link.my_seat if playing() else 0
  
  
@@ -3473,7 +3705,23 @@
 +
 +
 +static func host_companies() -> int:
-+	return AllyFaction.normalize_count(current.campaign_companies) if is_instance_valid(current) else 1
++	return AllyFaction.normalize_count(current.campaign_companies) if is_instance_valid(current) else 0
++
++
++static func host_enemy_size() -> int:
++	return ReserveMods.enemy_size_level(current.campaign_enemy_size) if is_instance_valid(current) else 0
++
++
++static func host_hardcore_slots() -> bool:
++	return current.campaign_hardcore_slots if is_instance_valid(current) else false
++
++
++static func host_hardcore_damage() -> int:
++	return BattleBrief.hardcore_damage_level(current.campaign_hardcore_damage) if is_instance_valid(current) else 0
++
++
++static func host_hardcore_accuracy() -> bool:
++	return current.campaign_hardcore_accuracy if is_instance_valid(current) else false
 +
 +
 +static func ask_ally(ally_id: int) -> void :
@@ -3508,23 +3756,35 @@
 +		current._send_changes()
 +
 +
-+static func share_campaign_options(original: bool, provinces: int, companies: = 1) -> void :
++static func share_campaign_options(original: bool, provinces: int, companies: = 0,
++		enemy_size: = 0, hardcore_slots: = false, hardcore_damage: = 0,
++		hardcore_accuracy: = false) -> void :
 +	if hosting():
 +		current.campaign_original = original
 +		current.campaign_provinces = clampi(provinces,
 +			LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
 +		current.campaign_companies = AllyFaction.normalize_count(companies)
++		current.campaign_enemy_size = ReserveMods.enemy_size_level(enemy_size)
++		current.campaign_hardcore_slots = hardcore_slots
++		current.campaign_hardcore_damage = BattleBrief.hardcore_damage_level(hardcore_damage)
++		current.campaign_hardcore_accuracy = hardcore_accuracy
 +		current._stale = true
 +		current._wait = 0.0
 +		current._send_changes()
 +
 +
-+static func choose_campaign_options(original: bool, provinces: int, companies: = 1) -> void :
++static func choose_campaign_options(original: bool, provinces: int, companies: = 0,
++		enemy_size: = 0, hardcore_slots: = false, hardcore_damage: = 0,
++		hardcore_accuracy: = false) -> void :
 +	if hosting():
 +		current.campaign_original = original
 +		current.campaign_provinces = clampi(provinces,
 +			LocationCatalog.MIN_PROVINCES, LocationCatalog.MAX_PROVINCES)
 +		current.campaign_companies = AllyFaction.normalize_count(companies)
++		current.campaign_enemy_size = ReserveMods.enemy_size_level(enemy_size)
++		current.campaign_hardcore_slots = hardcore_slots
++		current.campaign_hardcore_damage = BattleBrief.hardcore_damage_level(hardcore_damage)
++		current.campaign_hardcore_accuracy = hardcore_accuracy
 +		current._stale = true
 +		current._wait = 0.0
 +		current.rules_changed.emit()
@@ -3533,7 +3793,7 @@
  
  
  
-@@ -593,6 +668,7 @@
+@@ -593,6 +700,7 @@
  	code = ""
  	names.clear()
  	claims.clear()
@@ -3541,30 +3801,38 @@
  	scores.clear()
  	view = {}
  	_ride = []
-@@ -601,6 +677,10 @@
+@@ -601,6 +709,14 @@
  	plays = Plays.CAMPAIGN
  	custom = CoopRoomMap.new()
  	faction = Soldier.Faction.US
 +	campaign_seed = -1
 +	campaign_original = false
 +	campaign_provinces = 20
-+	campaign_companies = 1
++	campaign_companies = 0
++	campaign_enemy_size = 0
++	campaign_hardcore_slots = false
++	campaign_hardcore_damage = 0
++	campaign_hardcore_accuracy = false
  	reconnecting = false
  	handed = false
  	_campaign = null
-@@ -626,6 +706,11 @@
+@@ -626,6 +742,15 @@
  
  func _room_opened(opened: String) -> void :
  	code = opened
 +	campaign_seed = -1
 +	campaign_original = false
 +	campaign_provinces = 20
-+	campaign_companies = 1
++	campaign_companies = 0
++	campaign_enemy_size = 0
++	campaign_hardcore_slots = false
++	campaign_hardcore_damage = 0
++	campaign_hardcore_accuracy = false
 +	ally_claims.clear()
  	names = {CoopLink.HOST: Settings.player_name}
  	_known.clear()
  	_owed.clear()
-@@ -671,6 +756,7 @@
+@@ -671,6 +796,7 @@
  	_owed.erase(seat)
  	names.erase(seat)
  	claims.erase(seat)
@@ -3572,21 +3840,23 @@
  	scores.erase(seat)
  	ready_seats.erase(seat)
  	_stale = true
-@@ -895,7 +981,12 @@
+@@ -895,7 +1021,14 @@
  		return false
  	if not _send(Message.SCORES, scores):
  		return false
 -	if not _send(Message.RULES, {"friendly_fire": friendly_fire}):
 +	var rules: = {"friendly_fire": friendly_fire,
 +		"original": campaign_original, "provinces": campaign_provinces,
-+		"companies": campaign_companies, "allies": ally_claims}
++		"companies": campaign_companies, "enemy_size": campaign_enemy_size,
++		"hardcore_slots": campaign_hardcore_slots, "hardcore_damage": campaign_hardcore_damage,
++		"hardcore_accuracy": campaign_hardcore_accuracy, "allies": ally_claims}
 +	if campaign_seed >= 0:
 +		rules["seed"] = campaign_seed
 +	if not _send(Message.RULES, rules):
  		return false
  	if not _send(Message.READY, {"seats": ready_seats}):
  		return false
-@@ -991,6 +1082,35 @@
+@@ -991,6 +1124,35 @@
  		and CoopClaims.claim(Army.squad(_campaign), claims, seat, _campaign.army[place]):
  			_stale = true
  			players_changed.emit()
@@ -3622,7 +3892,7 @@
  	elif kind == Message.TRAP and payload is Dictionary and CoopCodec.plain(payload):
  		trap_asked.emit(seat, payload)
  	elif kind == Message.KIT and payload is Dictionary and payload.get("slot") is int and payload.get("item") is String:
-@@ -1048,6 +1168,28 @@
+@@ -1048,6 +1210,42 @@
  			var on: Variant = sent.get("friendly_fire")
  			if on is bool:
  				friendly_fire = on
@@ -3639,6 +3909,20 @@
 +			var companies: Variant = sent.get("companies")
 +			if companies is int:
 +				campaign_companies = AllyFaction.normalize_count(companies)
++			var enemy_size: Variant = sent.get("enemy_size")
++			if enemy_size is int:
++				campaign_enemy_size = ReserveMods.enemy_size_level(enemy_size)
++			var hardcore_slots: Variant = sent.get("hardcore_slots")
++			if hardcore_slots is bool:
++				campaign_hardcore_slots = hardcore_slots
++			var hardcore_damage: Variant = sent.get("hardcore_damage")
++			if hardcore_damage is int:
++				campaign_hardcore_damage = BattleBrief.hardcore_damage_level(hardcore_damage)
++			elif hardcore_damage is bool:
++				campaign_hardcore_damage = 1 if hardcore_damage else 0
++			var hardcore_accuracy: Variant = sent.get("hardcore_accuracy")
++			if hardcore_accuracy is bool:
++				campaign_hardcore_accuracy = hardcore_accuracy
 +			var allies: Variant = sent.get("allies")
 +			if allies is Dictionary:
 +				ally_claims.clear()
@@ -3663,29 +3947,48 @@
  	if course == null or not is_instance_valid(player) or player.dead:
 --- a/src/menu/coop_screen.gd
 +++ b/src/menu/coop_screen.gd
-@@ -316,6 +316,9 @@
+@@ -106,6 +106,10 @@
+ const PICK_LABEL: = 14
+ const PICK_ROW: = 28
+ const PICK: = PICK_LABEL + PICK_ROW
++const COMPACT_LABEL: = 10
++const COMPACT_ROW: = 16
++const COMPACT: = COMPACT_LABEL + COMPACT_ROW
++const CAMPAIGN_TOP: = 48
+ 
+ 
+ 
+@@ -316,6 +320,13 @@
  var _faction: MenuSelector
  var _difficulty: MenuSelector
  var _friendly_fire: MenuSelector
 +var _campaign_map: MenuSelector
 +var _campaign_provinces: MenuSelector
 +var _campaign_companies: MenuSelector
++var _campaign_enemy_size: MenuSelector
++var _campaign_hardcore_slots: MenuSelector
++var _campaign_hardcore_damage: MenuSelector
++var _campaign_hardcore_accuracy: MenuSelector
  
  
  var _battle: MenuSelector
-@@ -725,6 +728,11 @@
+@@ -725,6 +736,15 @@
  		_faction = _add_pick("FACTION", SEATS_TOP + SEAT_STEP, _step_faction)
  	_difficulty = _add_pick("DIFFICULTY", SEATS_TOP + 2 * SEAT_STEP, _step_difficulty)
  	_friendly_fire = _add_pick("FRIENDLY FIRE", SEATS_TOP + 3 * SEAT_STEP, _step_friendly_fire)
 +	if not quick and not custom:
-+		var map_top: = ROOM.position.y + LOBBY_CODE + 4
-+		_campaign_map = _add_pick("MAP", map_top, _step_campaign_map)
-+		_campaign_provinces = _add_pick("PROVINCES", map_top + PICK, _step_campaign_provinces)
-+		_campaign_companies = _add_pick("COMPANIES", map_top + 2 * PICK, _step_campaign_companies)
++		var map_top: = ROOM.position.y + CAMPAIGN_TOP
++		_campaign_map = _add_pick("MAP", map_top, _step_campaign_map, true)
++		_campaign_provinces = _add_pick("PROVINCES", map_top + COMPACT, _step_campaign_provinces, true)
++		_campaign_companies = _add_pick("COMPANIES", map_top + 2 * COMPACT, _step_campaign_companies, true)
++		_campaign_enemy_size = _add_pick("EXTRA ENEMIES", map_top + 3 * COMPACT, _step_campaign_enemy_size, true)
++		_campaign_hardcore_slots = _add_pick("HARDCORE AIM", map_top + 4 * COMPACT, _step_campaign_hardcore_slots, true)
++		_campaign_hardcore_damage = _add_pick("EXTRA DAMAGE", map_top + 5 * COMPACT, _step_campaign_hardcore_damage, true)
++		_campaign_hardcore_accuracy = _add_pick("ENEMY ACCURACY", map_top + 6 * COMPACT, _step_campaign_hardcore_accuracy, true)
  	_tell_pick()
  	_show_pick()
  	_show_rules()
-@@ -750,12 +758,16 @@
+@@ -750,12 +770,20 @@
  	var picks: Array[Control] = [_battle if quick else _faction, _difficulty, _friendly_fire]
  	if custom:
  		picks[0] = _configure
@@ -3693,6 +3996,10 @@
 +		picks.append(_campaign_map)
 +		picks.append(_campaign_provinces)
 +		picks.append(_campaign_companies)
++		picks.append(_campaign_enemy_size)
++		picks.append(_campaign_hardcore_slots)
++		picks.append(_campaign_hardcore_damage)
++		picks.append(_campaign_hardcore_accuracy)
  	var first: = foot[-2] if update else _start
  	for i in picks.size():
  		picks[i].focus_neighbor_top = picks[maxi(i - 1, 0)].get_path()
@@ -3703,16 +4010,47 @@
  	if _map_picker != null:
  		return
  
-@@ -846,11 +858,49 @@
+@@ -808,8 +836,10 @@
+ 
+ 
+ 
+-func _add_pick(label: String, top: int, step: Callable) -> MenuSelector:
+-	_body.add_child(MenuStyle.label_plate(label, Rect2(ROOM.position.x, top, ROOM.size.x, PICK_LABEL), true))
++func _add_pick(label: String, top: int, step: Callable, compact: = false) -> MenuSelector:
++	var label_height: = COMPACT_LABEL if compact else PICK_LABEL
++	var row_height: = COMPACT_ROW if compact else PICK_ROW
++	_body.add_child(MenuStyle.label_plate(label, Rect2(ROOM.position.x, top, ROOM.size.x, label_height), true))
+ 	var selector: = MenuSelector.new()
+ 	selector.arrow_gap = 0.0
+ 	selector.accessibility_name = Language.text(label)
+@@ -821,7 +851,7 @@
+ 			if not _busy:
+ 				step.call(by))
+ 		selector.mouse_entered.connect(selector.grab_focus)
+-	_place(selector, Rect2(ROOM.position.x, top + PICK_LABEL, ROOM.size.x, PICK_ROW))
++	_place(selector, Rect2(ROOM.position.x, top + label_height, ROOM.size.x, row_height))
+ 	return selector
+ 
+ 
+@@ -846,11 +876,110 @@
  	_session.friendly_fire = not _session.friendly_fire
  
  
++func _choose_campaign(original: bool, provinces: int, companies: int, enemy_size: int,
++		hardcore_slots: bool, hardcore_damage: int, hardcore_accuracy: bool) -> void :
++	CoopSession.choose_campaign_options(original, provinces, companies,
++		enemy_size, hardcore_slots, hardcore_damage, hardcore_accuracy)
++	_show_rules()
++
++
 +func _step_campaign_map(_step: int) -> void :
 +	if _busy or not CoopSession.hosting():
 +		return
-+	CoopSession.choose_campaign_options(not _session.campaign_original, _session.campaign_provinces,
-+		_session.campaign_companies)
-+	_show_rules()
++	_choose_campaign(not _session.campaign_original, _session.campaign_provinces,
++		_session.campaign_companies, _session.campaign_enemy_size,
++		_session.campaign_hardcore_slots, _session.campaign_hardcore_damage,
++		_session.campaign_hardcore_accuracy)
++
 +
 +func _step_campaign_provinces(step: int) -> void :
 +	if _busy or not CoopSession.hosting() or _session.campaign_original:
@@ -3721,17 +4059,56 @@
 +	var at: = counts.find(_session.campaign_provinces)
 +	if at < 0:
 +		at = counts.find(20)
-+	CoopSession.choose_campaign_options(false, counts[posmod(at + step, counts.size())],
-+		_session.campaign_companies)
-+	_show_rules()
++	_choose_campaign(false, counts[posmod(at + step, counts.size())],
++		_session.campaign_companies, _session.campaign_enemy_size,
++		_session.campaign_hardcore_slots, _session.campaign_hardcore_damage,
++		_session.campaign_hardcore_accuracy)
++
 +
 +func _step_campaign_companies(step: int) -> void :
 +	if _busy or not CoopSession.hosting():
 +		return
 +	var at: = AllyFaction.COUNTS.find(AllyFaction.normalize_count(_session.campaign_companies))
 +	var next: = AllyFaction.COUNTS[posmod(maxi(at, 0) + step, AllyFaction.COUNTS.size())]
-+	CoopSession.choose_campaign_options(_session.campaign_original, _session.campaign_provinces, next)
-+	_show_rules()
++	_choose_campaign(_session.campaign_original, _session.campaign_provinces, next,
++		_session.campaign_enemy_size, _session.campaign_hardcore_slots,
++		_session.campaign_hardcore_damage, _session.campaign_hardcore_accuracy)
++
++
++func _step_campaign_enemy_size(step: int) -> void :
++	if _busy or not CoopSession.hosting():
++		return
++	var next: = posmod(_session.campaign_enemy_size + step, ReserveMods.ENEMY_SIZE_NAMES.size())
++	_choose_campaign(_session.campaign_original, _session.campaign_provinces,
++		_session.campaign_companies, next, _session.campaign_hardcore_slots,
++		_session.campaign_hardcore_damage, _session.campaign_hardcore_accuracy)
++
++
++func _step_campaign_hardcore_slots(_step: int) -> void :
++	if _busy or not CoopSession.hosting():
++		return
++	_choose_campaign(_session.campaign_original, _session.campaign_provinces,
++		_session.campaign_companies, _session.campaign_enemy_size,
++		not _session.campaign_hardcore_slots, _session.campaign_hardcore_damage,
++		_session.campaign_hardcore_accuracy)
++
++
++func _step_campaign_hardcore_damage(step: int) -> void :
++	if _busy or not CoopSession.hosting():
++		return
++	var next: = BattleBrief.hardcore_damage_level(_session.campaign_hardcore_damage + step)
++	_choose_campaign(_session.campaign_original, _session.campaign_provinces,
++		_session.campaign_companies, _session.campaign_enemy_size,
++		_session.campaign_hardcore_slots, next, _session.campaign_hardcore_accuracy)
++
++
++func _step_campaign_hardcore_accuracy(_step: int) -> void :
++	if _busy or not CoopSession.hosting():
++		return
++	_choose_campaign(_session.campaign_original, _session.campaign_provinces,
++		_session.campaign_companies, _session.campaign_enemy_size,
++		_session.campaign_hardcore_slots, _session.campaign_hardcore_damage,
++		not _session.campaign_hardcore_accuracy)
 +
 +
  
@@ -3750,26 +4127,33 @@
 +		_campaign_companies.value = AllyFaction.count_label(_session.campaign_companies)
 +		_campaign_companies.editable = not _busy and CoopSession.hosting()
 +		_campaign_companies.accessibility_description = AllyFaction.count_accessibility(_session.campaign_companies)
++	if _campaign_enemy_size != null:
++		_campaign_enemy_size.value = ReserveMods.ENEMY_SIZE_NAMES[ReserveMods.enemy_size_level(_session.campaign_enemy_size)]
++		_campaign_enemy_size.editable = not _busy and CoopSession.hosting()
++	if _campaign_hardcore_slots != null:
++		_campaign_hardcore_slots.value = "ON" if _session.campaign_hardcore_slots else "OFF"
++		_campaign_hardcore_slots.editable = not _busy and CoopSession.hosting()
++	if _campaign_hardcore_damage != null:
++		_campaign_hardcore_damage.value = BattleBrief.HARDCORE_DAMAGE_NAMES[
++			BattleBrief.hardcore_damage_level(_session.campaign_hardcore_damage)]
++		_campaign_hardcore_damage.editable = not _busy and CoopSession.hosting()
++	if _campaign_hardcore_accuracy != null:
++		_campaign_hardcore_accuracy.value = "ON" if _session.campaign_hardcore_accuracy else "OFF"
++		_campaign_hardcore_accuracy.editable = not _busy and CoopSession.hosting()
  
  
  
-@@ -1129,7 +1179,8 @@
- 
- 
- func _start_campaign() -> void :
--	if _busy or not _session.everyone_ready() or CampaignStart.begin(_session.faction, Campaign.SAVE_PATH) == null:
-+	if _busy or not _session.everyone_ready() or CampaignStart.begin(_session.faction, Campaign.SAVE_PATH,
-+			-1, -1, -1, _session.campaign_companies) == null:
- 		return
- 	CampaignStart.sting(get_tree(), _session.faction)
- 	_leave(Campaign.MAP_SCENE)
-@@ -1180,6 +1231,9 @@
+@@ -1180,6 +1309,13 @@
  		_title.text = HEADINGS[_session.plays]
  	_faction = null
  	_battle = null
 +	_campaign_map = null
 +	_campaign_provinces = null
 +	_campaign_companies = null
++	_campaign_enemy_size = null
++	_campaign_hardcore_slots = null
++	_campaign_hardcore_damage = null
++	_campaign_hardcore_accuracy = null
  	_configure = null
  	_map_title = null
  	_difficulty = null

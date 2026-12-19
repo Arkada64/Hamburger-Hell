@@ -96,7 +96,7 @@ Player guns now add direct spread on top of the weapon pattern, movement spread,
 
 ### 8. Generated campaign maps, map choice, and larger maps
 
-New campaigns can use the original map or a generated map. On the single-player New Campaign screen, SETTINGS opens a popout with DIFFICULTY, MAP, PROVINCES, and COMPANIES; the main screen only shows BACK, SETTINGS, and CONTINUE. MAP switches between ORIGINAL and GENERATED, PROVINCES picks 12, 20, 28, or 36 when the map is generated, and COMPANIES picks none, 1, 2, or 3 allied companies. The same map, province, and company choices are in the co-op lobby and are set by the host.
+New campaigns can use the original map or a generated map. On the single-player New Campaign screen, SETTINGS opens a popout with DIFFICULTY, MAP, PROVINCES, COMPANIES, EXTRA ENEMIES, HARDCORE AIM, EXTRA DAMAGE, and ENEMY ACCURACY; the main screen only shows BACK, SETTINGS, and CONTINUE. MAP switches between ORIGINAL and GENERATED, PROVINCES picks 12, 20, 28, or 36 when the map is generated, and COMPANIES picks none, 1, 2, or 3 allied companies. The same campaign choices are in the co-op lobby and are set by the host.
 
 - The same campaign seed and province count always make the same map. Generated ids are `seed-<number>` for 12 provinces and `seed-<number>-<count>` for larger maps.
 - Generated map size grows with the province count around the base 440x328 size. The campaign map sits in a scroll container, so larger maps scroll with the mouse wheel, scrollbar, or by holding the left mouse button and dragging in any direction. Dragging past the click threshold moves the map and does not select a province. Hover and gamepad targeting stay aligned with the scroll offset.
@@ -104,7 +104,7 @@ New campaigns can use the original map or a generated map. On the single-player 
 - Province borders are wavy Voronoi cells around spread-out centers. Neighbors come from shared mask borders; coast flags come from provinces that touch water.
 - The painting adds noise terrain, ridges and rock, forests, fields, shore sand, road lines, and river lines, not flat region colors.
 - The first 12 province ids stay the base Granovia places so story openings still work. Larger maps add locations from `location_catalog.gd`, with 50 Vietnam-inspired names such as Hue Citadel, Khe Sanh, Cu Chi, Bien Hoa, Pleiku, and Da Nang. Each has a region and an optional faction home.
-- Faction starts use those homes where they fit, so new places can begin under US, GPA, or Warlord control instead of being neutral.
+- Faction starts use those homes for the enemy factions where they fit, so new places can begin under GPA or Warlord control instead of being neutral. The player faction gets no free home territory, so the US campaign still starts with no ground on generated maps.
 - Generated layouts must pass `WorldMap.validate()`. Bad graphs retry with another attempt.
 - Layout data and images are cached in `user://campaign_layouts/`. New campaigns copy their layout, mask, and painting into a `saved-<seed>_<settings>/` snapshot and save that snapshot id. Loading reads the snapshot, so later generator tuning does not change the map or art of an existing save.
 - Older generated saves with a `seed-<number>` id load from an older cached folder if the settings key changed, then pin to a snapshot. Old fixed layout files still load by id for old saves.
@@ -114,7 +114,7 @@ New campaigns can use the original map or a generated map. On the single-player 
 
 Each player faction gets its own start, and the exact provinces vary by seed:
 
-- US player: US starts with no ground. GPA and Warlord split the map; GPA gets 5 to 8 provinces.
+- US player: US starts with no ground. GPA and Warlord split the map; GPA gets 5 to 8 provinces. Generated US home locations do not give US free starting territory, so the first province the player takes over is the first US ground.
 - Warlord player: Warlord grows from Dhal Stronghold and Smugglers' Cove and gets 4 to 6 provinces. GPA keeps Hill 712 and The Estate for the opening missions.
 - GPA player: GPA gets 3 to 5 provinces from a seeded anchor. US keeps Port Alrin; Warlord keeps Alrin Docks and Dhal Stronghold, so GPA opening targets stay enemy-held.
 - Territories grow from seeded anchors by neighboring provinces, so starts stay mostly connected.
@@ -125,12 +125,12 @@ Each player faction gets its own start, and the exact provinces vary by seed:
 - The host picks the campaign seed once and shares it in the room rules message.
 - Guests store the host seed. A guest that starts a campaign uses that seed instead of rolling a new random seed.
 - If no host seed is known, a guest refuses to start a random campaign.
-- The host also shares ORIGINAL/GENERATED map choice, the province count, and the 0-to-3 company count. Guests use the host's choices instead of their own.
+- The host also shares ORIGINAL/GENERATED map choice, the province count, the 0-to-3 company count, extra enemies size, hardcore aim, extra damage level, and enemy accuracy. Guests see these as read-only values, and campaign start reads the host session values for every option, so guests cannot change campaign rules and all peers use the same settings.
 - Reconnect and host resync send the seed and map options again. Leaving a room clears them.
 
 ### 11. Allied companies with real rosters
 
-Before campaign start, the host picks none, 1, 2, or 3 allied companies of the player's chosen faction. Each company is a real roster of 8 men (max 12), with its own kits, wounded men, casualties, recruits, and treasury.
+Before campaign start, the host picks none, 1, 2, or 3 allied companies of the player's chosen faction. The default is none. Each company is a real roster of 8 men (max 12), with its own kits, wounded men, casualties, recruits, and treasury.
 
 - Each company uses a faction regiment/company name (for example 1st Cavalry Co, Delta Guard Co, Trail Band Co).
 - Each company has its own money: it starts with `START_MONEY` (100) and gets `INCOME_PER_TURN` (30) each turn. It spends only its own money to train and rank up its own men and to recruit new men. It never uses the player's money.
@@ -138,14 +138,14 @@ Before campaign start, the host picks none, 1, 2, or 3 allied companies of the p
 - On its turn, a company gets its income, spends its own money to promote a man when affordable and recruit 1 to 2 men, then uses the ordered target or picks an enemy province next to the player's ground and attacks it. A win gives the province to the player; a loss keeps it.
 - The company's owner chooses PLAY to fight the attack with the company roster or AUTO to resolve it with the roster's strength. There is no support attack bonus.
 - In a played fight, the company's fit men are the squad. Dead company men leave the roster; wounded company men stay on standby like army wounded.
-- The ally panel shows the company selector, target/HOLD, PLAY/AUTO button, roster counts, company treasury, and a roster tooltip. Company targets show a sword mark on the map.
+- The ally panel shows the company selector, target/HOLD, ORDER and PLAY/AUTO buttons, roster counts, company treasury, and a roster tooltip. Company targets show a sword mark on the map.
 - Old saves without company rosters get them seeded on load, and old companies get the start treasury. Set `ENABLED = false` in `ally_faction.gd` to turn companies off.
 
 ### 12. Co-op company slot and owner control
 
-- In a co-op campaign, a guest can claim one unclaimed company with TAKE COMMAND. The host accepts the claim and shares it in the room rules. With 2 or 3 companies, guests can each manage one; guests without a company play as their own men.
+- In a co-op campaign, a guest can claim one unclaimed company with COMMAND. The host accepts the claim and shares it in the room rules. With 2 or 3 companies, guests can each manage one; guests without a company play as their own men.
 - A company can have only one guest owner. Unclaimed companies are controlled by the host.
-- The owner chooses the company target or HOLD, and PLAY or AUTO. CHANGE ORDER cycles legal enemy provinces and HOLD. Played company battles use the company roster and the guest owner plays as a company man.
+- The owner chooses the company target or HOLD, and PLAY or AUTO. ORDER cycles legal enemy provinces and HOLD. Played company battles use the company roster and the guest owner plays as a company man.
 - The owner's target and mode are sent to the host as an ally order message. The host checks that the sender owns that company and that the target is legal.
 - Leaving the room clears the guest's claim.
 
@@ -183,11 +183,21 @@ Before campaign start, the host picks none, 1, 2, or 3 allied companies of the p
 - Province reserve level comes from `garrison`: under 6 is level 0, under 15 is level 1, under 30 is level 2, and 30 or more is level 3. Chances rise with level and are never 100%. Rolls use the campaign seed, turn, target, mission kind, and a feature tag, so reloading the same order keeps the result.
 - Extra enemies: generated campaign missions can get a small share of extra enemies at briefing, a little more with more players, capped low.
 - Field extras: rural generated missions can roll hidden field traps that injure the player side when stepped on, a small walking patrol, or an enemy camp with tents, a cook fire, and a few guards. Each is a separate chance and only appears on maps where it fits (not city, beach, tunnels, tank, river, mountain, or trek). Field traps are off for the Warlordz campaign.
-- Defense waves: the normal first group and second wave stay. Extra waves can arrive after them, with each extra wave lowering the chance of the next (up to 3). Extra waves use the same all-direction normal-distance placement.
+- Defense waves: the normal first group and second wave stay. Extra waves can arrive after them, with each extra wave lowering the chance of the next (up to 3). Extra waves use the same all-direction normal-distance placement. In a defense mission, extra waves and counterattack waves are full waves: the same size as the normal second wave (`sides[0].count * DEFENSE_WAVE_SHARE`).
 - Leave prompt and counterattack: the leave-battle countdown is removed; the prompt stays until you leave. On a cleared campaign mission a reserve check can hold back the prompt and send one or two counterattack waves. Routed enemies still run away; after the counterattack is beaten, the prompt appears.
 - Enemy artillery: when rolled, enemy fire support can call a normal enemy artillery mission after the enemy cooldown, with the usual warning and rounds.
 - Civilian morph: when rolled, one or two civilians that leave your view are replaced by an enemy at that spot. This is disabled when you play the Warlordz campaign.
 - Tunables are in `src/campaign/rules/reserve_mods.gd`, `src/battle/ai/battlefield_extras.gd`, `src/battle/ai/reserve_artillery.gd`, and `src/battle/ai/civilian_morph.gd`.
+
+### 17. Version 2 campaign settings: extra enemies, hardcore aim, extra damage, enemy accuracy
+
+- New Campaign SETTINGS panel has four more rows: EXTRA ENEMIES (`NORMAL`, `LARGE`, `HUGE`), HARDCORE AIM (`OFF`, `ON`), EXTRA DAMAGE (`OFF`, `1.5X`, `2.0X`, `2.5X`, `3.0X`), and ENEMY ACCURACY (`OFF`, `ON`). The same options are in the co-op lobby for the host and are shared in the room rules. All four save in the campaign file.
+- EXTRA ENEMIES scales the extra enemy roll in `ReserveMods._apply_enemy_extra`: chance x1 / 1.35 / 1.7 (capped at 0.9, so never 100%), extra share x1 / 1.4 / 1.8, and cap x1 / 1.5 / 2.0. Player-count scaling and the deterministic roll stay the same.
+- HARDCORE AIM removes the normal `shooter_slots` cap when enemies aim at the player. The cap becomes `max(8, shooter_slots)` (`Soldier.HARDCORE_SLOTS`) so many enemies can fire at the player, but the whole mission does not fire at once. Enemies aiming at allies or squadmates keep their normal `shooter_slots`.
+- EXTRA DAMAGE multiplies damage the player takes from enemies by 1.5, 2.0, 2.5, or 3.0 (`BattleBrief.HARDCORE_DAMAGE_SCALES`), after the hit reaches the player and before health loss. Damage from the player's own side is not changed. The campaign stores the level 0 to 4.
+- ENEMY ACCURACY multiplies enemy shot spread against the player by 0.65 (`Soldier.HARDCORE_ACCURACY_SPREAD`), so enemy fire is tighter. It applies only to enemy soldiers shooting at the player, not to allies or squadmates.
+- Co-op host enforcement: guests cannot change campaign options in the lobby. The host values are shared in `Message.RULES` and `CampaignStart.begin()` always reads the host session values in a co-op room, so every peer starts with the same campaign options.
+- Tunables are in `src/campaign/rules/reserve_mods.gd`, `src/campaign/bridge/battle_brief.gd`, `src/battle/enemies/soldier.gd`, and `src/battle/player/player.gd`.
 
 ## Tuning
 
@@ -239,6 +249,10 @@ Main modified constants:
 | `reserve_mods.gd` | `LEVEL_UNDER` / `ENEMY_EXTRA_CHANCE` / `COUNTER_CHANCE` | 6, 15, 30 / 0 to 0.52 / 0 to 0.28 |
 | `reserve_mods.gd` | `ARTILLERY_CHANCE` / `TRAP_CHANCE` / `PATROL_CHANCE` / `CAMP_CHANCE` | 0 to 0.28 / 0 to 0.28 / 0 to 0.26 / 0 to 0.22 |
 | `reserve_mods.gd` | `CIVILIAN_MORPH_CHANCE` / `DEFENSE_EXTRA_WAVE_CHANCE` / `DEFENSE_EXTRA_WAVE_FALL` | 0 to 0.28 / 0 to 0.3 / 0.45 |
+| `reserve_mods.gd` | `ENEMY_SIZE_CHANCE` / `ENEMY_SIZE_SHARE` / `ENEMY_SIZE_CAP` | 1.0 to 1.7 / 1.0 to 1.8 / 1.0 to 2.0 |
+| `reserve_mods.gd` | `ENEMY_EXTRA_CHANCE_MAX` | 0.9 |
+| `soldier.gd` | `HARDCORE_SLOTS` / `HARDCORE_ACCURACY_SPREAD` | 8 / 0.65 |
+| `battle_brief.gd` | `HARDCORE_DAMAGE_SCALES` / `HARDCORE_DAMAGE_NAMES` | 1.0 to 3.0 / OFF to 3.0X |
 | `reserve_artillery.gd` | `FIRST_DELAY` / `GAP` / `MAX_SALVOS` | 35 to 65 s / 50 to 85 s / 3 |
 | `battlefield_extras.gd` | `TRAP_DAMAGE` / `CAMP_GUARDS` / `PATROL_MEN` / `PATROL_RADIUS` | 20 to 34 / 2 / 2 / 6 to 11 m |
 | `spawn_deployment.gd` | `FALLBACK_STEP` / `FALLBACK_RINGS` | 2.5 m / 8 |
@@ -262,7 +276,7 @@ Main modified constants:
 | `layout_generator.gd` | `BAY_COUNT` / `BAY_DEPTH` / `BAY_WIDTH` | 1 to 3 / 8 to 26 px / 16 to 46 px |
 | `layout_generator.gd` | `LAKE_COUNT` / `LAKE_RADIUS` / `CHANNEL_CHANCE` | 0 to 3 / 14 to 42 px / 0.45 |
 | `location_catalog.gd` | `PROVINCE_COUNTS` / `MIN_PROVINCES` / `MAX_PROVINCES` | [12, 20, 28, 36] / 12 / 36 |
-| `ally_faction.gd` | `COUNTS` / `DEFAULT_COUNT` | [1, 3] / 1 |
+| `ally_faction.gd` | `COUNTS` / `DEFAULT_COUNT` | [0, 3] / 0 |
 | `ally_faction.gd` | `START_MEN` / `MAX_MEN` / `RECRUIT_PER_TURN` / `RECRUIT_EXTRA_CHANCE` | 8 / 12 / 1 / 0.5 |
 | `wounded_in_action.gd` | `CHANCE` / `STANDBY_MIN` / `STANDBY_MAX` | 0.25 / 1 / 6 |
 | `layout_generator.gd` | `COAST_WAVE` / `COAST_NOISE` | 12 px / 8 px |
@@ -359,7 +373,7 @@ The patch is a unified diff with paths relative to the recovered project root. A
 - The mod was built and boot-tested with a local copy of the recovered project and Godot 4.7.2.
 - Script parse checks, editor import, export build, and headless boot passed at each pass.
 - Earlier suppression, ally, and window defender passes were played in a live battle by the author. The latest spawn cover, open-ground, moving fire, hit return-fire, suppression tuning, player shot deviation, generated maps and map choice, location catalog, faction starts, co-op seed and map options, saved layout snapshots, allied companies, co-op company control, wounded in action, company treasuries, settings popout, map drag panning, field pickups, and interior post movement still need more live testing.
-- The latest passes have headless checks for map generation and validation at 12, 20, 28, and 36 provinces, original vs generated campaign start, larger MapView sizing, 0-to-3 company setup, real company rosters, company own-money turns leaving player money unchanged, auto-resolve and played orders, roster casualties, campaign save/load migration, co-op campaign packing, wounded-in-action rolls, standby, morale, support, newspaper dead counts, lost-battle deaths, the settings popout and company selector, map left-drag panning without province clicks, gun pickup, corpse ammo once, medic pickup, once-per-ally resupply, indoor guard movement in city and plantation maps, defense wave spawn distance, reserve-level extra rolls (stable on reload, and no Warlordz civilian morph or field traps), an assault mission with camp, patrol, traps, counterattack, artillery and civilian morph, a defense mission with extra waves and no leave countdown, and near-miss enemy movement. The screens and pickups were not viewed live.
+- The latest passes have headless checks for map generation and validation at 12, 20, 28, and 36 provinces, original vs generated campaign start, larger MapView sizing, 0-to-3 company setup, real company rosters, company own-money turns leaving player money unchanged, auto-resolve and played orders, roster casualties, campaign save/load migration, co-op campaign packing, wounded-in-action rolls, standby, morale, support, newspaper dead counts, lost-battle deaths, the settings popout and company selector, map left-drag panning without province clicks, gun pickup, corpse ammo once, medic pickup, once-per-ally resupply, indoor guard movement in city and plantation maps, defense wave spawn distance, reserve-level extra rolls (stable on reload, and no Warlordz civilian morph or field traps), an assault mission with camp, patrol, traps, counterattack, artillery and civilian morph, a defense mission with extra waves and no leave countdown, near-miss enemy movement, campaign save/load of the version 2 settings (enemy size, hardcore aim, damage level 0 to 4, enemy accuracy), stable enemy extra rolls with all chance levels under 100%, full defense extra wave size, US starts with zero provinces across 15 generated maps while enemy home locations stay owned, and text fit checks for the ally panel, settings panel, and co-op lobby controls. The screens and pickups were not viewed live. The hardcore aim, enemy accuracy, and extra damage options were not played live.
 - No live automated battle test is included in this repository.
 
 ## License

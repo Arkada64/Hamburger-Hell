@@ -11,7 +11,7 @@ extends RefCounted
 
 const ENABLED: = true
 const COUNTS: Array[int] = [0, 1, 2, 3]
-const DEFAULT_COUNT: = 1
+const DEFAULT_COUNT: = 0
 const START_MEN: = 8
 const MAX_MEN: = 12
 const RECRUIT_PER_TURN: = 1
